@@ -229,4 +229,8 @@ func TestCheckKeepsCodeAndOutput(t *testing.T) {
 	if res, err := ext4.Check(ctx, bad, "/dev/x"); !errors.Is(err, ext4.ErrFsck) || res.Code != 4 {
 		t.Fatalf("exit 4: res %+v err %v", res, err)
 	}
+	badLong := &fake.Runner{Replies: []fake.Reply{{Code: 4, Stderr: strings.Repeat("b", 10000)}}}
+	if _, err := ext4.Check(ctx, badLong, "/dev/x"); !errors.Is(err, ext4.ErrFsck) || len(err.Error()) > 4200 || !strings.HasSuffix(err.Error(), "[truncated]") {
+		t.Fatalf("exit 4 stderr not capped: %d bytes", len(err.Error()))
+	}
 }

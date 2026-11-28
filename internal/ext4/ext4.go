@@ -97,15 +97,20 @@ func Check(ctx context.Context, r tool.Runner, dev string) (CheckResult, error) 
 		return CheckResult{}, fmt.Errorf("ext4: e2fsck: %w", err)
 	}
 	out := strings.TrimSpace(strings.TrimSpace(string(stdout)) + "\n" + strings.TrimSpace(string(stderr)))
-	if len(out) > checkOutputMax {
-		out = out[:checkOutputMax] + " [truncated]"
-	}
-	res := CheckResult{Code: code, Output: out}
+	res := CheckResult{Code: code, Output: capOutput(out)}
 	// The exit code is a bit set; 3 is 1 and 2 together.
 	if code >= 0 && code <= 3 {
 		return res, nil
 	}
-	return res, fmt.Errorf("%w: exit %d: %s", ErrFsck, code, strings.TrimSpace(string(stderr)))
+	return res, fmt.Errorf("%w: exit %d: %s", ErrFsck, code, capOutput(strings.TrimSpace(string(stderr))))
+}
+
+// capOutput cuts s to checkOutputMax bytes, marking the cut.
+func capOutput(s string) string {
+	if len(s) <= checkOutputMax {
+		return s
+	}
+	return s[:checkOutputMax] + " [truncated]"
 }
 
 // Fsck is Check without the result.
