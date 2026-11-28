@@ -75,18 +75,48 @@ func HasFilesystem(ctx context.Context, r tool.Runner, dev string, blank Area) (
 	return false, fmt.Errorf("ext4: blkid: exit %d: %s", code, strings.TrimSpace(string(stderr)))
 }
 
-// Fsck runs e2fsck -p. Exit 0 (clean), 1 (corrected) and 2 (corrected, reboot
-// advised, which a mapping does not need) are success; 4 and above are ErrFsck.
-func Fsck(ctx context.Context, r tool.Runner, dev string) error {
-	_, stderr, code, err := r.Run(ctx, []string{"e2fsck", "-p", dev}, nil)
+// CheckResult is what one e2fsck -p run did: its exit code and its output,
+// stdout then stderr, trimmed and capped at checkOutputMax bytes. e2fsck
+// prints device names, inode numbers and counts, never file contents.
+type CheckResult struct {
+	Code   int
+	Output string
+}
+
+// checkOutputMax bounds the output kept for one check, so a damaged file
+// system cannot turn one log line into megabytes.
+const checkOutputMax = 4096
+
+// Check runs e2fsck -p and returns what it did. Exit 0 (clean), 1
+// (corrected) and 2 (corrected, reboot advised, which a mapping does not need)
+// are success, with a nil error; 4 and above are ErrFsck. The result is
+// filled in either way, once e2fsck has run.
+func Check(ctx context.Context, r tool.Runner, dev string) (CheckResult, error) {
+	stdout, stderr, code, err := r.Run(ctx, []string{"e2fsck", "-p", dev}, nil)
 	if err != nil {
-		return fmt.Errorf("ext4: e2fsck: %w", err)
+		return CheckResult{}, fmt.Errorf("ext4: e2fsck: %w", err)
 	}
+	out := strings.TrimSpace(strings.TrimSpace(string(stdout)) + "\n" + strings.TrimSpace(string(stderr)))
+	res := CheckResult{Code: code, Output: capOutput(out)}
 	// The exit code is a bit set; 3 is 1 and 2 together.
 	if code >= 0 && code <= 3 {
-		return nil
+		return res, nil
 	}
-	return fmt.Errorf("%w: exit %d: %s", ErrFsck, code, strings.TrimSpace(string(stderr)))
+	return res, fmt.Errorf("%w: exit %d: %s", ErrFsck, code, capOutput(strings.TrimSpace(string(stderr))))
+}
+
+// capOutput cuts s to checkOutputMax bytes, marking the cut.
+func capOutput(s string) string {
+	if len(s) <= checkOutputMax {
+		return s
+	}
+	return s[:checkOutputMax] + " [truncated]"
+}
+
+// Fsck is Check without the result.
+func Fsck(ctx context.Context, r tool.Runner, dev string) error {
+	_, err := Check(ctx, r, dev)
+	return err
 }
 
 // Resize grows the filesystem on dev to the device's size. It works on a

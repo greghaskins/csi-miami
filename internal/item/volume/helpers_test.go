@@ -405,6 +405,9 @@ type fakeTools struct {
 	payloadDirty bool
 	luksKey      []byte
 	calls        [][]string
+	// fsckCode and fsckOut are what e2fsck replies (exit 0, no output by default).
+	fsckCode int
+	fsckOut  string
 }
 
 // payloadOffset is where the fake LUKS header says the data starts.
@@ -471,6 +474,8 @@ func (f *fakeTools) Run(_ context.Context, argv []string, extra []*os.File) ([]b
 		return nil, nil, 2, nil
 	case "mkfs.ext4":
 		f.hasFS = true
+	case "e2fsck":
+		return []byte(f.fsckOut), nil, f.fsckCode, nil
 	}
 	return nil, nil, 0, nil
 }

@@ -894,8 +894,19 @@ func (it *Item) ensureMounted(ctx context.Context, v vol, st *vstate, blk, nbdPa
 			return fmt.Errorf("volume item %s: %w", v.in.VolumeID, err)
 		}
 		st.resizedTo = v.size // a file system just made fills its device
-	} else if err := ext4.Fsck(ctx, it.cfg.Tools, blk); err != nil {
-		return fmt.Errorf("volume item %s: %w", v.in.VolumeID, err)
+	} else {
+		res, err := ext4.Check(ctx, it.cfg.Tools, blk)
+		if err != nil {
+			return fmt.Errorf("volume item %s: %w", v.in.VolumeID, err)
+		}
+		// Every check is on record, so the state a crash left is visible: a
+		// journal replay alone is the expected result; any other correction
+		// is a finding (exits 1 to 3 at Warn).
+		if res.Code == 0 {
+			it.log.Info("file system check: clean", "volume", v.in.VolumeID, "device", blk, "exitCode", res.Code, "output", res.Output)
+		} else {
+			it.log.Warn("file system check corrected the file system", "volume", v.in.VolumeID, "device", blk, "exitCode", res.Code, "output", res.Output)
+		}
 	}
 	if err := it.cfg.Mounter.Mount(ctx, blk, v.stage, "ext4", unix.MS_NOSUID|unix.MS_NODEV, ext4.MountOptions); err != nil {
 		return fmt.Errorf("volume item %s: mounting the file system: %w", v.in.VolumeID, err)

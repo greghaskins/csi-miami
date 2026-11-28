@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/greghaskins/csi-miami/internal/ext4"
@@ -206,5 +207,30 @@ func TestHasFilesystemWithASignatureDoesNotProbeTheRawArea(t *testing.T) {
 	}}
 	if got, err := ext4.HasFilesystem(ctx, f, "/dev/mapper/m", ext4.Area{Dev: "/dev/nbd0", Offset: 4096}); err != nil || !got {
 		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
+func TestCheckKeepsCodeAndOutput(t *testing.T) {
+	t.Parallel()
+	f := &fake.Runner{Replies: []fake.Reply{{Code: 1, Stdout: "x: recovering journal\n", Stderr: "x: fixed\n"}}}
+	res, err := ext4.Check(ctx, f, "/dev/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Code != 1 || res.Output != "x: recovering journal\nx: fixed" {
+		t.Fatalf("result = %+v", res)
+	}
+	long := &fake.Runner{Replies: []fake.Reply{{Code: 0, Stdout: strings.Repeat("a", 10000)}}}
+	res, _ = ext4.Check(ctx, long, "/dev/x")
+	if len(res.Output) > 4200 || !strings.HasSuffix(res.Output, "[truncated]") {
+		t.Fatalf("output not capped: %d bytes", len(res.Output))
+	}
+	bad := &fake.Runner{Replies: []fake.Reply{{Code: 4, Stderr: "UNEXPECTED INCONSISTENCY"}}}
+	if res, err := ext4.Check(ctx, bad, "/dev/x"); !errors.Is(err, ext4.ErrFsck) || res.Code != 4 {
+		t.Fatalf("exit 4: res %+v err %v", res, err)
+	}
+	badLong := &fake.Runner{Replies: []fake.Reply{{Code: 4, Stderr: strings.Repeat("b", 10000)}}}
+	if _, err := ext4.Check(ctx, badLong, "/dev/x"); !errors.Is(err, ext4.ErrFsck) || len(err.Error()) > 4200 || !strings.HasSuffix(err.Error(), "[truncated]") {
+		t.Fatalf("exit 4 stderr not capped: %d bytes", len(err.Error()))
 	}
 }
