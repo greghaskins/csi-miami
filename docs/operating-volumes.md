@@ -445,7 +445,10 @@ served at (an expanded volume counts its grown size). The node's committed
 figure is the stage check's own sum over all drain records: it includes caches
 awaiting a drain or a discard, and a fresh stage leaves out the volume's own
 record. Host ports in use: node 9810 (metrics) and 9812 (health), controller
-9811 (metrics), 9813 (health) and 9814 (webhook).
+9811 (metrics), 9813 (health) and 9814 (webhook). The two health ports listen
+on loopback only, where the kubelet's liveness probe asks them: on the host
+network a probe of the node's own address fails whenever the node's link or
+routes drop, which would restart a healthy plugin every minute.
 
 On the node:
 

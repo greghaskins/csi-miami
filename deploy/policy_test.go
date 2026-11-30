@@ -1090,6 +1090,27 @@ func TestPortsDistinct(t *testing.T) {
 	}
 }
 
+// TestLivenessOnLoopback: both workloads run on the host network, so a probe
+// with no host goes to the node's own address. When the node's link or routes
+// go (a switch reboot), that address is unreachable, the probe fails though
+// the plugin is healthy, and the kubelet kills it after three failures, a
+// clean exit every minute or so while the volumes' I/O, served by host units,
+// carries on. On loopback the probe asks only whether the process answers.
+func TestLivenessOnLoopback(t *testing.T) {
+	t.Parallel()
+	r := base(t)
+	for role, spec := range allContainers(t, r) {
+		addr := flagValue(t, container(t, spec, "livenessprobe").Args, "http-endpoint")
+		if !strings.HasPrefix(addr, "127.0.0.1:") {
+			t.Errorf("%s: livenessprobe --http-endpoint=%q, want 127.0.0.1:<port>", role, addr)
+		}
+		m := container(t, spec, "miami")
+		if m.LivenessProbe == nil || m.LivenessProbe.HTTPGet == nil || m.LivenessProbe.HTTPGet.Host != "127.0.0.1" {
+			t.Errorf("%s: miami livenessProbe = %+v, want httpGet.host 127.0.0.1", role, m.LivenessProbe)
+		}
+	}
+}
+
 func volumeNamed(spec corev1.PodSpec, name string) *corev1.Volume {
 	for i := range spec.Volumes {
 		if spec.Volumes[i].Name == name {
