@@ -551,6 +551,7 @@ spec:
         livenessProbe:
           failureThreshold: 3
           httpGet:
+            host: 127.0.0.1
             path: /healthz
             port: 9813
           initialDelaySeconds: 10
@@ -689,7 +690,7 @@ spec:
           name: socket-dir
       - args:
         - --csi-address=/csi/csi.sock
-        - --http-endpoint=:9813
+        - --http-endpoint=127.0.0.1:9813
         - --v=2
         image: registry.k8s.io/sig-storage/livenessprobe:v2.20.0@sha256:19f2cf2f40e1987c7943945deca5f65cd4e4bf5cc0657fc78a5df131861578e8
         name: livenessprobe
@@ -768,6 +769,7 @@ spec:
         livenessProbe:
           failureThreshold: 3
           httpGet:
+            host: 127.0.0.1
             path: /healthz
             port: 9812
           initialDelaySeconds: 10
@@ -840,7 +842,7 @@ spec:
           subPath: plugins_registry
       - args:
         - --csi-address=/csi/csi.sock
-        - --http-endpoint=:9812
+        - --http-endpoint=127.0.0.1:9812
         - --v=2
         image: registry.k8s.io/sig-storage/livenessprobe:v2.20.0@sha256:19f2cf2f40e1987c7943945deca5f65cd4e4bf5cc0657fc78a5df131861578e8
         name: livenessprobe

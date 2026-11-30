@@ -93,6 +93,12 @@ spec:
               path: /healthz
               # Served by the livenessprobe sidecar (a named port is per container).
               port: 9812
+              # On the host network a probe with no host goes to the node's own
+              # address. If the node's link or routes drop, that address is
+              # unreachable: the probe fails though the plugin is healthy, and the
+              # kubelet restarts it every minute while staged volumes keep
+              # serving. Loopback asks only whether the process answers.
+              host: 127.0.0.1
             initialDelaySeconds: 10
             periodSeconds: 20
             timeoutSeconds: 5
@@ -176,7 +182,9 @@ spec:
           image: registry.k8s.io/sig-storage/livenessprobe:v2.20.0@sha256:19f2cf2f40e1987c7943945deca5f65cd4e4bf5cc0657fc78a5df131861578e8
           args:
             - --csi-address=/csi/csi.sock
-            - --http-endpoint=:9812
+            # Loopback only: the kubelet probes it there (the miami container's
+            # livenessProbe), and nothing else needs it.
+            - --http-endpoint=127.0.0.1:9812
             - --v=2
           ports:
             - name: healthz
