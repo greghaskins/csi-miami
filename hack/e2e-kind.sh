@@ -5,6 +5,9 @@
 #
 #   E2E_TRANSPORT=local|nfs3 E2E_IMAGE=<ref> hack/e2e-kind.sh
 #
+# E2E_SHARD selects a CI partition of the nfs3 suite. The default, all, runs
+# the whole suite. E2E_RUN is a separate filter for focused local runs.
+#
 # E2E_IMAGE is a driver image already in the local Docker daemon (`make image`
 # builds one, CI pulls the content-addressed per-arch tag); it is loaded into
 # the nodes and never pulled by them. The cluster is made, the driver applied
@@ -50,6 +53,15 @@ case "$transport" in
     exit 2
     ;;
 esac
+shard="${E2E_SHARD:-all}"
+case "$transport/$shard" in
+  */all|nfs3/general|nfs3/handoff|nfs3/outage|nfs3/volume) ;;
+  *) echo "e2e: unknown shard '$shard' for $transport" >&2; exit 2 ;;
+esac
+if [[ "$shard" != all && -n "${E2E_RUN:-}" ]]; then
+  echo "e2e: E2E_RUN cannot be combined with a CI shard" >&2
+  exit 2
+fi
 if [ -z "$image" ]; then
   echo "e2e: set E2E_IMAGE to a driver image in the local Docker daemon" >&2
   exit 2
@@ -225,11 +237,35 @@ else
   export MIAMI_E2E_STORAGE_CLASS="miami-local-dir-rwo"
 fi
 
+# Assign every compiled top-level test, including newly added tests. Go keeps
+# its normal execution order within the selected group.
+test_shard() {
+  case "$1" in
+    TestVolumeTakeover|TestVolumeSurvivesReschedule) echo handoff ;;
+    TestVolume*NASOutage*|TestVolumeServerKill|TestVolumeNodeDaemonSetRoll|TestVolumePluginRestart) echo outage ;;
+    TestVolume*) echo volume ;;
+    *) echo general ;;
+  esac
+}
+
 run_args=(-test.v -test.count=1 -test.timeout=100m)
 if [ "${E2E_FAILFAST:-1}" != 0 ]; then
   run_args+=(-test.failfast)
 fi
-if [ -n "${E2E_RUN:-}" ]; then
+if [[ "$shard" != all ]]; then
+  selected=()
+  while IFS= read -r name; do
+    if [[ "$(test_shard "$name")" == "$shard" ]]; then
+      selected+=("$name")
+    fi
+  done <<<"$listed"
+  if (( ${#selected[@]} == 0 )); then
+    echo "e2e: no tests selected for $shard" >&2
+    exit 1
+  fi
+  pattern="$(IFS='|'; echo "${selected[*]}")"
+  run_args+=("-test.run=^(${pattern})$")
+elif [ -n "${E2E_RUN:-}" ]; then
   run_args+=("-test.run=${E2E_RUN}")
 fi
 started=$SECONDS
@@ -240,25 +276,27 @@ if [ -n "${E2E_RUN:-}" ]; then
   exit 0
 fi
 
-# Every test above ran the variant for this transport and passed; a test that
-# found nothing to run for it would also exit 0.
+# Require the parent and its transport variant, or the volume criterion itself.
+# The takeover parent can pass with a skipped mode, so check both modes too.
+required=("${expected[@]}" "${volume_tests[@]}")
 for name in "${expected[@]}"; do
-  if ! grep -Eq "^--- PASS: ${name}( |$)" "$log" || ! grep -Eq "^    --- PASS: ${name}/${transport} \(" "$log"; then
-    echo "e2e: ${name} did not report a pass for the ${transport} variant" >&2
+  required+=("${name}/${transport}")
+done
+if [[ "$transport" == nfs3 ]]; then
+  required+=(TestVolumeTakeover/out-of-service-taint TestVolumeTakeover/force-detach-annotation)
+fi
+criteria=0
+for name in "${required[@]}"; do
+  parent="${name%%/*}"
+  if [[ "$shard" != all && "$(test_shard "$parent")" != "$shard" ]]; then
+    continue
+  fi
+  if ! grep -Eq "^[[:space:]]*--- PASS: ${name} \(" "$log"; then
+    echo "e2e: ${name} did not pass for ${transport}/${shard}" >&2
     exit 1
   fi
-done
-for name in "${volume_tests[@]}"; do
-  if ! grep -Eq "^--- PASS: ${name} " "$log"; then
-    echo "e2e: ${name} did not pass" >&2
-    exit 1
+  if [[ "$name" == "$parent" ]]; then
+    criteria=$((criteria + 1))
   fi
 done
-# Both modes of the takeover test, not only the parent.
-for sub in out-of-service-taint force-detach-annotation; do
-  if [ "${#volume_tests[@]}" -gt 0 ] && ! grep -Eq "^    --- PASS: TestVolumeTakeover/${sub} " "$log"; then
-    echo "e2e: TestVolumeTakeover/${sub} did not pass" >&2
-    exit 1
-  fi
-done
-echo "e2e: all $((${#expected[@]} + ${#volume_tests[@]})) criteria passed for ${transport}"
+echo "e2e: all ${criteria} criteria passed for ${transport}/${shard}"
