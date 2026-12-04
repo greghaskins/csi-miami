@@ -294,6 +294,10 @@ done
 
 func (n *testNS) createPod(t *testing.T, s podSpec) *corev1.Pod {
 	t.Helper()
+	return n.createPodObject(t, workloadPod(s))
+}
+
+func workloadPod(s podSpec) *corev1.Pod {
 	grace := int64(1)
 	restart := corev1.RestartPolicyAlways
 	var probe *corev1.Probe
@@ -332,11 +336,16 @@ func (n *testNS) createPod(t *testing.T, s podSpec) *corev1.Pod {
 	if s.FSGroup != nil {
 		pod.Spec.SecurityContext = &corev1.PodSecurityContext{FSGroup: s.FSGroup}
 	}
+	return pod
+}
+
+func (n *testNS) createPodObject(t *testing.T, pod *corev1.Pod) *corev1.Pod {
+	t.Helper()
 	ctx, cancel := n.e.withDeadline()
 	defer cancel()
 	created, err := n.e.Client.CoreV1().Pods(n.Name).Create(ctx, pod, metav1.CreateOptions{})
 	if err != nil {
-		t.Fatalf("creating pod %s/%s: %v", n.Name, s.Name, err)
+		t.Fatalf("creating pod %s/%s: %v", n.Name, pod.Name, err)
 	}
 	return created
 }
