@@ -67,6 +67,7 @@ type pinRepo struct {
 	tag        string
 	ghCalls    []string
 	jobs       string // JSON for run view
+	jobViews   []string
 	noRun      bool
 	noDownload bool
 	artifact   string // image-ref.json content
@@ -135,6 +136,11 @@ func (r *pinRepo) script() pinScript {
 				}
 				return `[{"databaseId":7,"url":"https://example.com/run/7"}]`, nil
 			case "run view":
+				if len(r.jobViews) > 0 {
+					next := r.jobViews[0]
+					r.jobViews = r.jobViews[1:]
+					return next, nil
+				}
 				return r.jobs, nil
 			case "run download":
 				if r.noDownload {
@@ -194,6 +200,20 @@ func TestPinScriptPins(t *testing.T) {
 	}
 }
 
+func TestPinScriptWaitsForTestsAfterImagePasses(t *testing.T) {
+	r := newPinRepo(t)
+	r.jobViews = []string{
+		`{"status":"in_progress","jobs":[{"name":"image / ref","status":"completed","conclusion":"success"}]}`,
+	}
+	if err := r.script().run(); err != nil {
+		t.Fatalf("%v\n%s", err, r.out.String())
+	}
+	calls := strings.Join(r.ghCalls, ", ")
+	if calls != "run list, run view, run view, run download" {
+		t.Fatalf("expected another poll before downloading the pin, got %s", calls)
+	}
+}
+
 func TestPinScriptAlreadyPinned(t *testing.T) {
 	r := newPinRepo(t)
 	r.tag = "r-0000000000000000000000000000000000000000000000000000000000000000"
@@ -216,6 +236,9 @@ func TestPinScriptFailsWithoutPushing(t *testing.T) {
 		},
 		"run cancelled before the image job": func(r *pinRepo) {
 			r.jobs = `{"status":"completed","conclusion":"cancelled","jobs":[]}`
+		},
+		"run cancelled after the image job": func(r *pinRepo) {
+			r.jobs = `{"status":"completed","conclusion":"cancelled","jobs":[{"name":"image / ref","status":"completed","conclusion":"success"}]}`
 		},
 		"no image run": func(r *pinRepo) { r.noRun = true },
 		"run built another tag": func(r *pinRepo) {

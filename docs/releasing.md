@@ -39,9 +39,11 @@ It runs four steps, printing `pin 1/4` to `pin 4/4`:
 2. Computes the content tag with release-checks' `content-tag.sh`, at the SHA
    `.github/workflows/ci.yml` pins, so it agrees with the `pin` check. If the
    tag is already pinned, it stops: there is nothing to do.
-3. Pushes the head if needed, then waits for that commit's `image / ref` job
-   (up to two hours, `--timeout`). Each git or gh call it makes is stopped
-   after five minutes.
+3. Pushes the head if needed, then waits for that commit's CI run to finish
+   with a passing `image / ref` job (up to three hours, `--timeout`). The
+   first pin check can fail while the branch still points to the old image.
+   Waiting lets the tests finish before the pin push starts a new run. Each
+   git or gh call it makes is stopped after five minutes.
 4. Reads the tag and digest from the run's `image-ref` artifact, checks the
    tag, commits `pin: <tag>` and pushes.
 
@@ -70,6 +72,14 @@ now resolves to another index: possibly a re-pushed tag. Do not re-pin it.
 Change a hashed input to get a new tag, and escalate.
 
 A documentation-only change keeps its tag, so it passes without a new pin.
+
+CI can reuse tests that passed in an earlier run of the same pull request.
+It compares the entire tested checkout, with the base's driver tag and digest
+filled in from the image each CI run used. A change to a test, workflow,
+deployment setting, base commit with different files, or the actual image
+makes CI run the tests again. Static checks and the pin check still run for
+the new head. A rerun of all jobs, a merge queue run, and a push to main run
+the tests fresh.
 
 ## Releases
 
