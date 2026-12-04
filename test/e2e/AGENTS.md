@@ -5,7 +5,7 @@ kind cluster, NFS server and runner kernel. Keep tests within a shard serial
 because some cases reboot workers, stop NFS or replace the driver deployment.
 The local transport runs as one suite on amd64.
 
-When adding or renaming a case in `test/e2e`, update the [kind harness](hack/e2e-kind.sh).
+When adding or renaming a case in `test/e2e`, update the [kind harness](../../hack/e2e-kind.sh).
 
 1. Register each required top-level test. For a test with transport subtests,
    add its name to `expected` for each transport it covers. For an NFS-only
@@ -23,10 +23,10 @@ When adding or renaming a case in `test/e2e`, update the [kind harness](hack/e2e
    job logs to estimate a move. Parent times already include their subtests.
    Move whole tests in `test_shard` to reduce the longest shard. If the shard
    names change, also update the harness's accepted names and the
-   [CI matrix](.github/workflows/ci.yml).
+   [CI matrix](../../.github/workflows/ci.yml).
 
 To reproduce the handoff shard, set `E2E_IMAGE` to a driver image in the local
-Docker daemon and run the following command.
+Docker daemon and run this command from the repository root.
 
 ```sh
 sudo -E env "PATH=$PATH" make e2e E2E_MODE=kind E2E_TRANSPORT=nfs3 \
