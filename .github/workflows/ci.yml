@@ -7,7 +7,8 @@
 # documentation (docs/, Markdown files, LICENSE). If it does not, the heavy
 # jobs (envtest, sanity, smoke, e2e, e2e-kind, deploy) are
 # skipped, and `ci-ok` accepts exactly those jobs as skipped; on any other
-# change, and on every push to main, they must all have succeeded.
+# change they run unless identical inputs already passed on this pull request.
+# Main and merge queues do a fresh run.
 #
 # Images are content-addressed (`r-<64 hex>` over the input set that
 # .github/image.json names) and built by release-checks' build.yml, called at
@@ -99,8 +100,11 @@ jobs:
           version: ${{ steps.lint.outputs.version }}
           install-only: true
       - run: make fmt-check vet lint tidy-check vuln
+      - run: bash .github/scripts/prior-test-run.test.sh
 
   unit:
+    needs: test-inputs
+    if: needs.test-inputs.outputs.reused-run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -123,8 +127,8 @@ jobs:
   # the version mise.toml pins; the Kubernetes version of the binaries it
   # downloads is pinned in the Makefile.
   envtest:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, test-inputs]
+    if: needs.changes.outputs.code == 'true' && needs.test-inputs.outputs.reused-run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -153,8 +157,8 @@ jobs:
   # output is uploaded when it fails.
   sanity:
     name: sanity (${{ matrix.arch }})
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, test-inputs]
+    if: needs.changes.outputs.code == 'true' && needs.test-inputs.outputs.reused-run == ''
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
@@ -200,8 +204,8 @@ jobs:
   # run uploads the mountinfo lines for the test's own temporary paths.
   smoke:
     name: smoke (${{ matrix.arch }})
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, test-inputs]
+    if: needs.changes.outputs.code == 'true' && needs.test-inputs.outputs.reused-run == ''
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
@@ -247,8 +251,8 @@ jobs:
   # there is no user-space fallback. A failing run uploads the mountinfo lines
   # for the test's own paths and the server container's output.
   e2e:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, test-inputs]
+    if: needs.changes.outputs.code == 'true' && needs.test-inputs.outputs.reused-run == ''
     name: e2e (${{ matrix.transport }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
@@ -292,6 +296,84 @@ jobs:
       contents: read
       packages: write
 
+  # Compute the key from the same merged checkout and image as the tests.
+  # Test reuse is limited to completed runs of this same-repository PR.
+  test-inputs:
+    needs: [changes, image]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      reused-run: ${{ steps.lookup.outputs.reused-run }}
+    steps:
+      - id: eligible
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.base_ref == 'main' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          needs.changes.outputs.code == 'true' && needs.image.result == 'success'
+        run: echo "enabled=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.eligible.outputs.enabled == 'true'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: steps.eligible.outputs.enabled == 'true'
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: key
+        if: steps.eligible.outputs.enabled == 'true'
+        env:
+          TAG: ${{ needs.image.outputs.tag }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          if key="$(go run ./hack/pin test-key "$TAG" "$DIGEST")"; then
+            echo "key=$key" >> "$GITHUB_OUTPUT"
+          else
+            echo "Could not compute a test key. Running the tests."
+          fi
+      # A manual rerun can exercise the tests again even when inputs match.
+      - id: lookup
+        if: steps.key.outputs.key != '' && github.run_attempt == 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          KEY: ${{ steps.key.outputs.key }}
+        run: |
+          previous="$(.github/scripts/prior-test-run.sh "$KEY")"
+          echo "reused-run=$previous" >> "$GITHUB_OUTPUT"
+
+  # GitHub records the result for the exact test inputs. Record failures
+  # too, so an older pass cannot hide a newer failure for the same inputs.
+  test-result:
+    name: ${{ needs.test-inputs.outputs.reused-run != '' && 'Tests reused' || format('Tests for {0}', needs.test-inputs.outputs.key) }}
+    needs: [test-inputs, static, unit, envtest, sanity, smoke, e2e, e2e-kind, deploy]
+    if: >-
+      !cancelled() && needs.test-inputs.outputs.key != '' &&
+      needs.test-inputs.outputs.reused-run == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error::a test job ended with $result"
+              exit 1
+            fi
+          done
+          echo "All test jobs passed for this checkout and image."
+
   # The deploy check (hack/kind.sh): the e2e overlay on a kind cluster of one
   # control plane and two workers, with this run's image (pulled by digest,
   # tagged with its content tag, loaded into the nodes, never pulled by them).
@@ -301,8 +383,8 @@ jobs:
   # node's mountinfo. kind is built, and kubectl downloaded and checked against its
   # published checksum, at the versions mise.toml pins.
   deploy:
-    needs: [changes, image]
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, image, test-inputs]
+    if: needs.changes.outputs.code == 'true' && needs.test-inputs.outputs.reused-run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -379,8 +461,8 @@ jobs:
   # cryptsetup and e2fsprogs for the restore drill.
   e2e-kind:
     name: e2e-kind (${{ matrix.transport }}, ${{ matrix.arch }})
-    needs: [changes, image]
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, image, test-inputs]
+    if: needs.changes.outputs.code == 'true' && needs.test-inputs.outputs.reused-run == ''
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     permissions:
@@ -465,21 +547,10 @@ jobs:
     with:
       pin-fix: run `go run ./hack/pin pin` on the branch
 
-  # The single required check. It runs even when a job it needs failed, was
-  # cancelled or was skipped (if: always()), and passes only if:
+  # The single required check. Static, image and pin always run here.
+  # Tests must pass on this run or have verified passing results for identical
+  # inputs. The documentation filter still applies to the heavy jobs.
   #
-  #   - `changes` succeeded and said "true" or "false" (anything else, including
-  #     a failure to decide, fails);
-  #   - static, unit, image and pin succeeded (they run on every change; a
-  #     fork pull request skips image, so it fails here, as before);
-  #   - each filtered job (envtest, sanity, smoke, e2e, e2e-kind, deploy)
-  #     succeeded when `changes` said "true" (code), so a job that was skipped,
-  #     cancelled or failed on a code change fails here; and, when it said
-  #     "false" (documentation only), is either skipped, which is what the
-  #     filter does, or succeeded, but never failed or cancelled.
-  #
-  # A filtered job therefore cannot stand in for a pass, and a pass cannot be
-  # skipped on a code change.
   # The release-checks commit this repository calls is one full SHA on
   # release-checks' main, and no job holding a write token or a secret runs
   # mise-action, an unpinned action or an action outside .github/
@@ -504,7 +575,7 @@ jobs:
 
   ci-ok:
     if: always()
-    needs: [changes, static, unit, envtest, sanity, smoke, e2e, e2e-kind, image, deploy, pin]
+    needs: [changes, test-inputs, static, unit, envtest, sanity, smoke, e2e, e2e-kind, image, deploy, pin]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -513,6 +584,8 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
+          TEST_INPUTS: ${{ needs.test-inputs.result }}
+          REUSED_RUN: ${{ needs.test-inputs.outputs.reused-run }}
           STATIC: ${{ needs.static.result }}
           UNIT: ${{ needs.unit.result }}
           ENVTEST: ${{ needs.envtest.result }}
@@ -534,20 +607,29 @@ jobs:
             fail=1
           fi
           # Jobs that run on every change.
-          for pair in "static=$STATIC" "unit=$UNIT" "image=$IMAGE" "pin=$PIN"; do
+          for pair in "test-inputs=$TEST_INPUTS" "static=$STATIC" "image=$IMAGE" "pin=$PIN"; do
             if [ "${pair#*=}" != "success" ]; then
               echo "::error::${pair%%=*} was ${pair#*=}, expected success"
               fail=1
             fi
           done
-          # Jobs the filter may skip. On a code change (CODE is not "false", so
-          # an undecided filter is a code change here) only success will do.
-          for pair in "envtest=$ENVTEST" "sanity=$SANITY" "smoke=$SMOKE" "e2e=$E2E" "e2e-kind=$E2E_KIND" "deploy=$DEPLOY"; do
+          if [ -n "$REUSED_RUN" ]; then
+            if [[ "$TEST_INPUTS" != success || "$CODE" != true || ! "$REUSED_RUN" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::test reuse was not verified"
+              exit 1
+            fi
+            echo "Reused passing tests from ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/$REUSED_RUN" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          for pair in "unit=$UNIT" "envtest=$ENVTEST" "sanity=$SANITY" "smoke=$SMOKE" "e2e=$E2E" "e2e-kind=$E2E_KIND" "deploy=$DEPLOY"; do
             result="${pair#*=}"
             if [ "$result" = "success" ]; then
               continue
             fi
-            if [ "$CODE" = "false" ] && [ "$result" = "skipped" ]; then
+            if [ -n "$REUSED_RUN" ] && [ "$result" = "skipped" ]; then
+              echo "${pair%%=*} passed in run $REUSED_RUN"
+              continue
+            fi
+            if [ "$CODE" = false ] && [ "${pair%%=*}" != unit ] && [ "$result" = skipped ]; then
               echo "${pair%%=*} was skipped: documentation-only change"
               continue
             fi

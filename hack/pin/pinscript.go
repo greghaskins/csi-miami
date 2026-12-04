@@ -25,8 +25,8 @@ const (
 )
 
 // pinScript pins the current branch: it merges origin/main in, waits for the
-// image job of the branch head, and commits and pushes the tag and digest
-// that job published. See docs/releasing.md.
+// CI of the branch head, and commits and pushes the tag and digest
+// its image job published. See docs/releasing.md.
 type pinScript struct {
 	out io.Writer
 	// git and gh run in the working tree and return stdout.
@@ -34,7 +34,7 @@ type pinScript struct {
 	gh  func(args ...string) (string, error)
 	tag func(rev string) (string, error)
 	// appear bounds the wait for the image run to show up; timeout bounds the
-	// whole wait for its image / ref job (see pinCmd's default).
+	// wait for the CI run (see pinCmd's default).
 	appear, timeout, poll time.Duration
 	sleep                 func(time.Duration)
 }
@@ -108,17 +108,16 @@ func (s pinScript) run() error {
 		return nil
 	}
 
-	// 3. The image job of this exact commit builds or finds the tag. CI only
-	// runs on pushed commits, so an unpushed head (local commits or the merge
-	// from main) is pushed first; the pin commit itself comes only after the
-	// job passed.
+	// 3. This exact commit must have a passing image job. Wait for the
+	// remaining jobs so pushing the pin leaves their results available for
+	// reuse when GitHub starts the next CI run.
 	if remote != head {
 		s.step(3, "pushing %s so CI builds %s", short(head), tag)
 		if err := s.push(branch); err != nil {
 			return err
 		}
 	}
-	runID, url, err := s.waitImageJob(head)
+	runID, url, err := s.waitCI(head)
 	if err != nil {
 		return err
 	}
@@ -204,9 +203,9 @@ type ghJob struct {
 	Name, Status, Conclusion, URL string
 }
 
-// waitImageJob waits for the image job of commit sha to finish and returns
-// its run. It fails when no run appears, the job fails, or time runs out.
-func (s pinScript) waitImageJob(sha string) (int64, string, error) {
+// waitCI waits for the run to finish with a successful image job. The first
+// run can fail at pin because the branch still points at the old image.
+func (s pinScript) waitCI(sha string) (int64, string, error) {
 	var run ghRun
 	for waited := time.Duration(0); ; waited += s.poll {
 		out, err := s.ghRetry("run", "list", "--workflow", imageWorkflow, "--commit", sha, "--limit", "1", "--json", "databaseId,url")
@@ -226,7 +225,8 @@ func (s pinScript) waitImageJob(sha string) (int64, string, error) {
 		}
 		s.sleep(s.poll)
 	}
-	s.step(3, "waiting for the image job (up to %s): %s", s.timeout, run.URL)
+	s.step(3, "waiting for CI (up to %s): %s", s.timeout, run.URL)
+	var reportedImage bool
 	for waited := time.Duration(0); ; waited += s.poll {
 		// gh run view reports the run's latest attempt, so a re-run counts.
 		out, err := s.ghRetry("run", "view", fmt.Sprint(run.DatabaseID), "--json", "status,conclusion,jobs")
@@ -247,14 +247,20 @@ func (s pinScript) waitImageJob(sha string) (int64, string, error) {
 			if j.Conclusion != "success" {
 				return 0, "", failf("the image job ended %q: %s\nopen the run, fix the build or use \"Re-run failed jobs\", then run the pin script again", j.Conclusion, run.URL)
 			}
-			s.step(3, "image job passed")
-			return run.DatabaseID, run.URL, nil
+			if !reportedImage {
+				s.step(3, "image job passed; waiting for the CI run to finish")
+				reportedImage = true
+			}
+			if v.Status == "completed" && v.Conclusion != "cancelled" {
+				return run.DatabaseID, run.URL, nil
+			}
+			break
 		}
 		if v.Status == "completed" {
-			return 0, "", failf("the image run ended %q before its image job finished: %s\nre-run it, then run the pin script again", v.Conclusion, run.URL)
+			return 0, "", failf("CI ended %q without a reusable image run: %s\ncheck the branch and run CI before pinning again", v.Conclusion, run.URL)
 		}
 		if waited >= s.timeout {
-			return 0, "", failf("the image job did not finish within %s: %s\nrun the pin script again once it has", s.timeout, run.URL)
+			return 0, "", failf("CI did not finish within %s: %s\nrun the pin script again once it has", s.timeout, run.URL)
 		}
 		s.sleep(s.poll)
 	}
@@ -345,13 +351,11 @@ func runner(name string) func(args ...string) (string, error) {
 func pinCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("pin", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	// build.yml's jobs time out at tag 10, each build 30 (in parallel), merge
-	// 5 and ref 5 minutes, about 50 in all; two hours leaves room for
-	// queueing for a runner and a re-run.
-	timeout := fs.Duration("timeout", 2*time.Hour, "how long to wait for the image / ref job")
+	// The kind jobs have a 120-minute timeout and start after the image build.
+	timeout := fs.Duration("timeout", 3*time.Hour, "how long to wait for the CI run")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: go run ./hack/pin pin [--timeout 2h]")
-		_, _ = fmt.Fprintln(stderr, "Merges origin/main in, waits for this commit's image / ref job, then commits and pushes `pin: <tag>`.")
+		_, _ = fmt.Fprintln(stderr, "usage: go run ./hack/pin pin [--timeout 3h]")
+		_, _ = fmt.Fprintln(stderr, "Merges origin/main in, waits for this commit's CI run and a passing image / ref job, then commits and pushes `pin: <tag>`.")
 	}
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		if err == nil {
