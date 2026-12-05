@@ -303,20 +303,7 @@ func TestVolumePluginRestart(t *testing.T) {
 	log := n.waitLog(t, "writer", "three writes", func(l string) bool { return lastWrote(l) >= 3 })
 	wroteBefore := lastWrote(log)
 
-	ctx, cancel := e.withDeadline()
-	old, err := e.nodePluginPod(ctx, node)
-	if err != nil {
-		cancel()
-		t.Fatal(err)
-	}
-	oldContainer := containerStatusID(old, "miami")
-	err = e.Client.CoreV1().Pods(e.DriverNS).Delete(ctx, old.Name, metav1.DeleteOptions{})
-	cancel()
-	if err != nil {
-		t.Fatalf("deleting the node plugin pod %s: %v", old.Name, err)
-	}
-	back := e.waitPluginBack(t, node, old.UID, oldContainer)
-	t.Logf("the node plugin on %s was replaced: %s is Ready", node, back.Name)
+	e.replaceNodePlugin(t, node)
 
 	n.waitLog(t, "writer", "writes after the plugin came back", func(l string) bool { return lastWrote(l) >= wroteBefore+5 })
 	after := e.waitVolumeStack(t, node, vol, pod.UID)
@@ -328,6 +315,21 @@ func TestVolumePluginRestart(t *testing.T) {
 		t.Errorf("after the plugin restart: %v", err)
 	}
 	t.Logf("after: %+v (the same block server, device and mount IDs)", after)
+}
+
+func (e *env) replaceNodePlugin(t *testing.T, node string) {
+	t.Helper()
+	ctx, cancel := e.withDeadline()
+	defer cancel()
+	old, err := e.nodePluginPod(ctx, node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Client.CoreV1().Pods(e.DriverNS).Delete(ctx, old.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("deleting the node plugin pod %s: %v", old.Name, err)
+	}
+	back := e.waitPluginBack(t, node, old.UID, containerStatusID(old, "miami"))
+	t.Logf("the node plugin on %s was replaced: %s is Ready", node, back.Name)
 }
 
 // Exit criterion 4: the block server is killed (SIGKILL) under a served

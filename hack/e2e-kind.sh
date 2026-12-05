@@ -179,6 +179,8 @@ if [ "$transport" = nfs3 ]; then
     TestVolumeExt4Semantics
     TestVolumeSurvivesReschedule
     TestVolumePluginRestart
+    TestVolumeReadWriteOncePod
+    TestVolumeReadWriteOnceSameNode
     TestVolumeServerKill
     TestVolumeNodeDaemonSetRoll
     TestVolumeNASOutageNoHungTask

@@ -199,13 +199,18 @@ func (n *testNS) with(d time.Duration) *testNS {
 // createVolumePVC makes a ReadWriteOnce claim of a size on a class.
 func (n *testNS) createVolumePVC(t *testing.T, class, name, size string) {
 	t.Helper()
+	n.createVolumePVCWithAccessMode(t, class, name, size, corev1.ReadWriteOnce)
+}
+
+func (n *testNS) createVolumePVCWithAccessMode(t *testing.T, class, name, size string, mode corev1.PersistentVolumeAccessMode) {
+	t.Helper()
 	ctx, cancel := n.e.withDeadline()
 	defer cancel()
 	_, err := n.e.Client.CoreV1().PersistentVolumeClaims(n.Name).Create(ctx, &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			StorageClassName: &class,
-			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			AccessModes:      []corev1.PersistentVolumeAccessMode{mode},
 			Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(size)},
 			},

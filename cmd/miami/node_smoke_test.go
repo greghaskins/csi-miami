@@ -145,7 +145,8 @@ func TestSmokeNodeStagesPublishesAndReportsMetrics(t *testing.T) {
 	}
 	capability := &csi.VolumeCapability{
 		AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{}},
-		AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER},
+		// Kubelet uses this wire mode for both RWO and RWOP with Miami's capabilities.
+		AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
 	}
 
 	if _, err := node.NodeStageVolume(callCtx, &csi.NodeStageVolumeRequest{
@@ -153,9 +154,10 @@ func TestSmokeNodeStagesPublishesAndReportsMetrics(t *testing.T) {
 	}, grpc.WaitForReady(true)); err != nil {
 		t.Fatalf("NodeStageVolume: %v\n%s", err, logs.String())
 	}
-	if _, err := node.NodePublishVolume(callCtx, &csi.NodePublishVolumeRequest{
+	publish := &csi.NodePublishVolumeRequest{
 		VolumeId: volID, StagingTargetPath: stage, TargetPath: target, VolumeCapability: capability,
-	}); err != nil {
+	}
+	if _, err := node.NodePublishVolume(callCtx, publish); err != nil {
 		t.Fatalf("NodePublishVolume: %v\n%s", err, logs.String())
 	}
 
@@ -184,6 +186,24 @@ func TestSmokeNodeStagesPublishesAndReportsMetrics(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(host, "team", smokeVolume, "data")); err != nil {
 		t.Errorf("the write did not reach the volume's directory: %v", err)
 	}
+
+	// A retry for the same pod must keep the original bind and its data.
+	before := observe.Table(mounted).Under(target)
+	if _, err := node.NodePublishVolume(callCtx, publish); err != nil {
+		t.Fatalf("retrying NodePublishVolume: %v", err)
+	}
+	mounted, err = observe.ReadMountinfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := observe.Table(mounted).Under(target)
+	if len(before) != 1 || len(after) != 1 || before[0].ID != after[0].ID {
+		t.Fatalf("the publish retry changed the mount: before %+v, after %+v", before, after)
+	}
+	if got, err := os.ReadFile(filepath.Join(target, "data")); err != nil || string(got) != "x" { //nolint:gosec // The target is under the test's temporary directory.
+		t.Fatalf("the original pod read %q after the publish retry: %v", got, err)
+	}
+
 	stats, err := node.NodeGetVolumeStats(callCtx, &csi.NodeGetVolumeStatsRequest{VolumeId: volID, VolumePath: target})
 	if err != nil || len(stats.GetUsage()) != 2 || stats.GetUsage()[0].GetTotal() <= 0 {
 		t.Errorf("NodeGetVolumeStats = %v, %v", stats, err)
@@ -195,7 +215,7 @@ func TestSmokeNodeStagesPublishesAndReportsMetrics(t *testing.T) {
 		`miami_intents{kind="directory"} 1`,
 		tr,
 		`miami_csi_requests_total{code="OK",method="NodeStageVolume"} 1`,
-		`miami_csi_requests_total{code="OK",method="NodePublishVolume"} 1`,
+		`miami_csi_requests_total{code="OK",method="NodePublishVolume"} 2`,
 		`miami_csi_requests_total{code="OK",method="NodeGetVolumeStats"} 1`,
 		`miami_intent_load_failures 0`,
 		`miami_garbage_unmounts_total 0`,
