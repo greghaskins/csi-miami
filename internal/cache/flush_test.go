@@ -2,11 +2,13 @@ package cache
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -145,6 +147,61 @@ func TestEmptySyncIssuesNoSyscalls(t *testing.T) {
 	}
 	if len(l.events) != 0 || c.indexWrites != writes {
 		t.Fatalf("a FLUSH with nothing new issued %q and %d index writes", l, c.indexWrites-writes)
+	}
+}
+
+func TestFlushRetriesTransientFdatasyncFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"EIO", syscall.EIO},
+		{"ENOSPC", syscall.ENOSPC},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, dir := flCache(t)
+			wr(t, c, 1, 1)
+			if err := c.Sync(); err != nil {
+				t.Fatal(err)
+			}
+			wr(t, c, 1, 2)
+			oldData := fdatasync
+			calls := 0
+			fdatasync = func(fd int) error {
+				calls++
+				if calls == 1 {
+					return tc.err
+				}
+				return oldData(fd)
+			}
+			t.Cleanup(func() { fdatasync = oldData })
+			if err := c.Sync(); !errors.Is(err, tc.err) {
+				t.Fatalf("first FLUSH = %v, want %v", err, tc.err)
+			}
+			if calls != 1 {
+				t.Fatalf("first FLUSH made %d fdatasync calls, want 1", calls)
+			}
+			if _, owed := c.unsynced[1]; !owed {
+				t.Fatal("failed FLUSH dropped the chunk's sync obligation")
+			}
+			if err := c.Sync(); err != nil {
+				t.Fatalf("retry FLUSH: %v", err)
+			}
+			if calls != 2 {
+				t.Fatalf("retry made %d total fdatasync calls, want 2", calls)
+			}
+			if _, owed := c.unsynced[1]; owed {
+				t.Fatal("successful FLUSH kept the chunk's sync obligation")
+			}
+			e, err := Open(crashCopy(t, dir), 1<<30)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = e.Close() }()
+			if !bytes.Equal(mustRead(t, e, 1)[:fl4k], filled(fl4k, 2)) {
+				t.Fatal("reopened cache lost the retry's flushed bytes")
+			}
+		})
 	}
 }
 

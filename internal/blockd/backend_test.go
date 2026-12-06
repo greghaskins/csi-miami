@@ -270,3 +270,32 @@ func TestAWriteOfADeadConnectionStopsAtTheNextSegmentAndFails(t *testing.T) {
 		t.Fatal("a refused trim or segment touched chunk 1")
 	}
 }
+
+// After permanent local disk loss, a fresh block server can recover only the
+// published generation, even when a later overwrite was flushed on the old disk.
+func TestCacheDiskLossRestoresLastPublishedBytes(t *testing.T) {
+	cfg, _ := testConfig(t)
+	published := pattern(1, testChunk)
+	localOnly := pattern(2, testChunk)
+	t.Run("original disk", func(t *testing.T) {
+		s := newTestServer(t, cfg)
+		prepareBoundaryWith(t, s, published)
+		if _, err := s.publish(t.Context(), "request"); err != nil {
+			t.Fatal(err)
+		}
+		writeDevice(t, s, 0, localOnly, false)
+		if err := s.back.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(readDevice(t, s, 0, testChunk), localOnly) {
+			t.Fatal("flushed overwrite is missing from the original disk")
+		}
+	})
+
+	// The replacement has the same backing store and no access to the old cache.
+	cfg.CacheDir = t.TempDir()
+	s := newTestServer(t, cfg)
+	if !bytes.Equal(readDevice(t, s, 0, testChunk), published) {
+		t.Fatal("a fresh cache did not recover the published bytes")
+	}
+}
