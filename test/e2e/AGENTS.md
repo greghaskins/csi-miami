@@ -35,3 +35,11 @@ sudo -E env "PATH=$PATH" make e2e E2E_MODE=kind E2E_TRANSPORT=nfs3 \
 
 Omit `E2E_SHARD` to exercise the entire transport. For a focused debugging
 run, use `E2E_RUN` on its own. That mode skips the required-pass checks.
+
+If the Go timeout interrupts the NFS route-loss test, the harness's exit trap
+normally deletes the kind workers and their routes. With `KEEP_CLUSTER=1`,
+the affected worker can retain the test route. The test logs the worker, NFS
+destination and metric. Before reusing that worker, check the route with
+`docker exec <worker> ip -4 route show exact <destination>`. If it matches the
+test's blackhole route, remove it with
+`docker exec <worker> ip -4 route del blackhole <destination> metric <metric>`.

@@ -18,7 +18,8 @@ import (
 func TestNFSWorkerRouteOutage(t *testing.T) {
 	e := loadEnv(t)
 	runVariant(t, e, transportNFS3, func(t *testing.T) {
-		node := e.workers(t)[0]
+		workers := e.workers(t)
+		node := workers[0]
 		n := e.newNamespace(t)
 		n.createPVC(t, "data")
 		n.createPod(t, podSpec{Name: "original", Claim: "data", Node: node,
@@ -57,6 +58,7 @@ func TestNFSWorkerRouteOutage(t *testing.T) {
 		// exec in this worker's network namespace, not the runner's namespace.
 		destination := ip.String() + "/32"
 		const routeMetric = "42000"
+		t.Logf("route-loss test on worker %s, NFS destination %s, metric %s", node, destination, routeMetric)
 		ctx, cancel = e.withDeadline()
 		existing, err := nodeExec(ctx, node, "ip", "-4", "route", "show", "exact", destination)
 		cancel()
@@ -108,6 +110,12 @@ func TestNFSWorkerRouteOutage(t *testing.T) {
 			t.Fatalf("restore worker NFS route: %v", err)
 		}
 		checkHealth(1)
+		// Read the new marker from a second NFS client after the writer's fsync.
+		const recovered = "route-restored-fsynced-data"
+		n.runOnce(t, "data", node, "echo "+recovered+" | dd of=/data/recovered conv=fsync")
+		if got := strings.TrimSuffix(n.runOnce(t, "data", workers[1], "cat /data/recovered"), "\n"); got != recovered {
+			t.Errorf("independent read after recovery = %q, want %q", got, recovered)
+		}
 		n.waitPodReady(t, "late", "") // its readiness requires reading the sentinel
 		if after := e.mustVolumeMounts(t, node, vol, pod.UID); after != before {
 			t.Errorf("mounts changed after route recovery: before %+v, after %+v", before, after)
