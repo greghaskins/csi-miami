@@ -111,5 +111,5 @@ replacements:
           - spec.template.spec.volumes.[name=kubelet-dir].hostPath.path
 images:
   - name: ghcr.io/greghaskins/csi-miami
-    newTag: r-22c802d5c4063b0d2a61d7a0c15467e1e2da2d6927d1d925c10b85b9c49ccd89
-    digest: sha256:3afaa96049efca90e0504ba256ca9fcbe7b00a1dd3d146618151c639937bc65c
+    newTag: r-ec1ff71badb5a6d6985e701bd81e835251820c13d86efd5d618f42c22d319a6d
+    digest: sha256:6f47de2ad9108c95f4157f26dd21b5fac0b1102a801a5b5b03d24ad5588c3dee
