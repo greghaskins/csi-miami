@@ -209,7 +209,7 @@ A volume is ext4 (`csi.storage.k8s.io/fstype: ext4`, or no `fsType` at all; any 
 
 Before upgrading from v0.1.2, check the driver's PVs for `directory:` handles and save their PV manifests. Stop writers, copy their files to new `kind: volume` claims, and verify the copy before retiring the old claims with the directory-capable driver. After upgrade, a delete request for an old handle leaves its files in place. The saved PV identifies the NFS server and export or the node-local path, the optional `miami/subdir`, and the PV name that identifies the backing directory. Remove `--allow-directory-kind` from custom controller manifests before rolling out the new image.
 
-If a directory intent remains on a node, the node plugin logs its volume ID and record path and suspends mount garbage collection on that node. If the volume is still mounted or in use, restore the directory-capable driver to unpublish and unstage it. Remove the named intent by hand only after confirming that the old volume and its mounts are gone.
+If a directory intent remains on a node, the node plugin logs its volume ID and record path and suspends mount garbage collection on that node. If the volume is still mounted or in use, restore the directory-capable driver to unpublish and unstage it. Rolling back the node plugin to v0.1.2 affects every volume it manages on each rolled-back node, so roll forward as soon as the directory volume is drained. Remove the named intent by hand only after confirming that the old volume and its mounts are gone.
 
 ## Locking across nodes
 
