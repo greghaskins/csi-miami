@@ -289,8 +289,8 @@ The helper runs the command in its own process group. SIGTERM or SIGINT sent to 
 
 `mise install` installs the pinned tools and git hooks. Commits, pushes, CI
 and agent posts to GitHub all run gitleaks, whose config lives outside the
-repo: export `GITLEAKS_CONFIG_TOML` (or `GITLEAKS_CONFIG_TOML_B64`) first,
-normally `[extend] useDefault = true` plus your rules, or the hooks refuse
+repo: export `GITLEAKS_CONFIG` (a path to the file), `GITLEAKS_CONFIG_TOML`
+or `GITLEAKS_CONFIG_TOML_B64` first, normally `[extend] useDefault = true` plus your rules, or the hooks refuse
 to run. CI reads a secret of the same name.
 
 `make check` runs CI's `static` and `unit` jobs, `make build` builds
