@@ -1404,13 +1404,14 @@ and the decision wins.
     which only the driver's own manifests set (today the end-to-end overlay;
     blobd's may later). The examples carry no directory class. Directory
     volumes that already exist keep staging, publishing and deleting. The
-    `miami lock` helper stays with it.
+    `miami lock` helper stays with it. Superseded by [decision 70](2026-11-03-chunk-backed-volumes-design.md#decision-70).
 63. **The `local` transport is retired** (removes a dimension of brief 4.1).
     Nothing uses a directory on a node's own disk, and the role of a node-local
     class passes to volumes, which are NAS-backed and so can move between nodes.
     The code, the `miami-local-dir-rwo` example and the controller's
     "local volumes are not deleted" exception go in a follow-up change; until
-    then a `local` class works for the directory kind only.
+    then a `local` class works for the directory kind only. [Decision 70](2026-11-03-chunk-backed-volumes-design.md#decision-70)
+    removes that last CSI use and records which transport code remains.
 64. **A rollback guard keeps a per-volume high-water mark outside the store**
     (adds to 4.2 and 4.7; `2026-11-07-rollback-guard-design.md`). The newest
     published generation is recorded on the PV as
@@ -1446,6 +1447,9 @@ and the decision wins.
     is rejected: it is consulted at provisioning only and pins topology. The
     webhook fails open; RWX volumes wait for M3; pods sharing one RWO claim on
     a node are counted conservatively.
+
+Decisions 67 through 70 continue in the [chunk-backed volumes design](2026-11-03-chunk-backed-volumes-design.md#6-decisions).
+Decision 70 retires the directory item, including its use inside the driver.
 
 ## 10. Milestones
 
