@@ -549,7 +549,15 @@ func (e *env) rebootNode(t *testing.T, node string, pvs ...string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	if _, err := docker(ctx, "stop", "--time", "90", node); err != nil {
-		t.Fatal(err)
+		if !strings.Contains(err.Error(), "did not receive an exit event") {
+			t.Fatal(err)
+		}
+		// Docker has signaled the node, but the shared kernel can still
+		// be draining NBD I/O. Wait for exit before removing its devices.
+		t.Logf("waiting for %s to finish stopping: %v", node, err)
+		if _, err := docker(ctx, "wait", node); err != nil {
+			t.Fatalf("waiting for %s to stop: %v", node, err)
+		}
 	}
 	k := nbd.Real("/sys")
 	for _, pv := range pvs {
