@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/greghaskins/csi-miami/internal/reconcile"
 )
@@ -102,6 +105,7 @@ var _ reconcile.Cluster = (*Client)(nil)
 // under that name: present.
 func TestPVExistsIsFalseOnlyOnNotFound(t *testing.T) {
 	t.Parallel()
+	var accessRestored atomic.Bool
 	pv := func(name, driver, handle string) map[string]any {
 		return map[string]any{
 			"apiVersion": "v1", "kind": "PersistentVolume",
@@ -115,6 +119,15 @@ func TestPVExistsIsFalseOnlyOnNotFound(t *testing.T) {
 			writeJSON(w, 200, pv("ours", "d.example.com", "volume:ours"))
 		case "/api/v1/persistentvolumes/foreign":
 			writeJSON(w, 200, pv("foreign", "other.example.com", "something-else"))
+		case "/api/v1/persistentvolumes/auth":
+			if !accessRestored.Load() {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{
+					"kind": "Status", "apiVersion": "v1", "status": "Failure",
+					"code": http.StatusUnauthorized, "reason": "Unauthorized",
+				})
+				return
+			}
+			writeJSON(w, http.StatusOK, pv("auth", "d.example.com", "volume:auth"))
 		case "/api/v1/persistentvolumes/gone":
 			writeJSON(w, 404, map[string]any{
 				"kind": "Status", "apiVersion": "v1", "status": "Failure", "code": 404, "reason": "NotFound",
@@ -143,4 +156,17 @@ func TestPVExistsIsFalseOnlyOnNotFound(t *testing.T) {
 			t.Errorf("%s: %t, %v; want %t, error %t", tc.name, got, err, tc.exists, tc.wantErr)
 		}
 	}
+	t.Run("unauthorized then access restored", func(t *testing.T) {
+		ctx := context.Background()
+		exists, err := c.PVExists(ctx, "auth")
+		if exists || !apierrors.IsUnauthorized(err) || errors.Is(err, ErrNotFound) {
+			t.Fatalf("unauthorized PVExists = %t, %v; want Unauthorized, never deletion proof", exists, err)
+		}
+		// Restore access at the HTTP boundary; the same client must retry
+		// successfully instead of remembering the denial as a deleted PV.
+		accessRestored.Store(true)
+		if exists, err := c.PVExists(ctx, "auth"); !exists || err != nil {
+			t.Fatalf("PVExists after access restored = %t, %v; want true, nil", exists, err)
+		}
+	})
 }

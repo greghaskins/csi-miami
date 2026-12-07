@@ -171,6 +171,7 @@ if [ "$transport" = nfs3 ]; then
     TestNodeReboot
     TestMetrics
     TestNFSServerRestart
+    TestNFSWorkerRouteOutage
     TestLockSerializesPodsAndBreaksAStaleLock
   )
   # The volume kind's tests have no variant subtests: they run for nfs3 only
@@ -242,7 +243,7 @@ fi
 test_shard() {
   case "$1" in
     TestVolumeTakeover|TestVolumeSurvivesReschedule) echo handoff ;;
-    TestVolume*NASOutage*|TestVolumeServerKill|TestVolumeNodeDaemonSetRoll|TestVolumePluginRestart) echo outage ;;
+    TestNFSWorkerRouteOutage|TestVolume*NASOutage*|TestVolumeServerKill|TestVolumeNodeDaemonSetRoll|TestVolumePluginRestart) echo outage ;;
     TestVolume*) echo volume ;;
     *) echo general ;;
   esac

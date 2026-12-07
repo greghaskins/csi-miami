@@ -20,6 +20,8 @@ projects run off the shelf.
 >
 > **YEEEAAAH**
 
+For outage symptoms, recovery steps and the tests behind them, see the [failure-mode guide](docs/failure-modes.md).
+
 ## How it works
 
 ```
