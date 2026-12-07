@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -22,64 +23,24 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 
+	"github.com/greghaskins/csi-miami/internal/holder"
 	"github.com/greghaskins/csi-miami/internal/intent"
+	"github.com/greghaskins/csi-miami/internal/item"
+	volitem "github.com/greghaskins/csi-miami/internal/item/volume"
 	kubefake "github.com/greghaskins/csi-miami/internal/kube/fake"
 	"github.com/greghaskins/csi-miami/internal/mount"
+	"github.com/greghaskins/csi-miami/internal/nbd"
 	"github.com/greghaskins/csi-miami/internal/observe"
 	"github.com/greghaskins/csi-miami/internal/reconcile"
+	"github.com/greghaskins/csi-miami/internal/systemd"
+	"github.com/greghaskins/csi-miami/internal/tool"
 )
 
-// This test runs the csi-sanity suite (the binary on PATH, pinned in mise.toml)
-// against the identity, controller and node services served together on one
-// real unix socket, on a local transport: the controller touches no file system
-// for it, and the node creates the volume's directory at first stage (decision
-// 23), binds it at the publish targets with real mounts (nothing is mounted at
-// the stage path),
-// through the same reconciler, intent store and Mounter that `miami node`
-// builds. The
-// tests below it in this file mount real file systems and need root and a
-// private mount namespace, which hack/sanity.sh provides; all of them fail,
-// and do not skip, when they cannot run.
-//
-// The suite expects a cluster around the driver in two places, and the
-// harness stands in for the part of it that the controller depends on:
-//
-//   - The external-provisioner names every volume pvc-<uuid>, the only name
-//     the controller accepts. The suite's names (sanity-controller-...,
-//     128 bytes at most) are mapped to such names.
-//   - The external-provisioner passes the node a volume is for in the
-//     CreateVolume request (volumeBindingMode WaitForFirstConsumer with
-//     topology enabled), and a local transport cannot be created without
-//     it. The suite sends none, so the harness adds one when it is missing.
-//   - The external-provisioner creates the PV after CreateVolume returns, and
-//     Kubernetes deletes it after DeleteVolume returns. DeleteVolume reads the
-//     PV. The harness records the PV after a successful CreateVolume and
-//     forgets it after a successful DeleteVolume.
-//
-// The node service is the real one. The suite reaches it with the volumes the
-// controller made, the context the controller returned and the staging and
-// target paths it chose, which are inside the node's staging root and outside
-// it respectively, as kubelet's are.
-
+// The suite uses the real NFSv3 transport, blockd unit, NBD device and ext4
+// mount. The harness supplies the NFS export and executable. The interceptor
+// supplies provisioner-style names and records the PV that Kubernetes would
+// keep for each created volume.
 const sanityNode = "sanity-node"
-
-// sanitySkips are the specs that cannot pass, and why. Each is matched as a
-// regular expression against the full spec text.
-var sanitySkips = []string{
-	// The suite provisions on a local transport (nfs3 needs a server), and the
-	// controller makes nothing for a local volume and so has nothing to list
-	// (decision 23). Listing what the controller made on a mounted transport is
-	// proved by TestListVolumes with an nfs3 transport.
-	`ListVolumes check the presence of new volumes and absence of deleted ones in the volume list`,
-	// The controller accepts any node on publish, by design (the volumes need
-	// no attachment), so it cannot tell that a node does not exist.
-	`ControllerPublishVolume should fail when the node does not exist`,
-	// Expansion is advertised for the volume kind, and the suite provisions
-	// directories, which have no size to grow and keep answering Unimplemented.
-	// Expansion of a volume is proved by the unit tests of the controller, the
-	// node and the item, and by the e2e.
-	`ExpandVolume`,
-}
 
 // provisionerName maps a name the suite chose to the pvc-<uuid> name the
 // external-provisioner would give the volume, the only shape the controller
@@ -96,11 +57,8 @@ func provisionerName(name string) string {
 // controller what the external-provisioner and Kubernetes do around it.
 func provisionerStandIn(pvs *kubefake.Reader) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
-		if r, ok := req.(*csi.CreateVolumeRequest); ok {
+		if r, ok := req.(*csi.CreateVolumeRequest); ok && r.GetName() != "" {
 			r.Name = provisionerName(r.GetName())
-			if r.GetAccessibilityRequirements() == nil {
-				r.AccessibilityRequirements = onNode(sanityNode)
-			}
 		}
 		resp, err := h(ctx, req)
 		if err != nil {
@@ -146,7 +104,7 @@ func TestSanity(t *testing.T) {
 		t.Fatalf("csi-sanity is not on PATH (mise install): %v", err)
 	}
 	if os.Geteuid() != 0 {
-		t.Fatal("the sanity test mounts a local transport and must run as root (hack/sanity.sh)")
+		t.Fatal("the sanity test mounts NFS and ext4 and must run as root (hack/sanity.sh)")
 	}
 
 	dir := resolved(t, t.TempDir())
@@ -157,19 +115,23 @@ func TestSanity(t *testing.T) {
 	// the controller and the node leave their transports mounted for the life
 	// of the process, and the node its binds if the suite did not clean up.
 	t.Cleanup(func() { unmountBelow(t, dir) })
-	host := filepath.Join(dir, "host")
-	for _, d := range []string{root, nodeRoot, stageRoot, host} {
+	cache := filepath.Join(dir, "cache")
+	for _, d := range []string{root, nodeRoot, stageRoot, cache} {
 		if err := os.Mkdir(d, 0o750); err != nil {
 			t.Fatal(err)
 		}
 	}
 	sock := filepath.Join(dir, "csi.sock")
 	params := filepath.Join(dir, "params.yaml")
-	writeFile(t, params, "kind: directory\ntransport.kind: local\ntransport.path: "+host+"\n")
+	server, export, exe := os.Getenv("MIAMI_E2E_NFS_SERVER"), os.Getenv("MIAMI_E2E_NFS_EXPORT"), os.Getenv("MIAMI_E2E_MIAMI")
+	if server == "" || export == "" || exe == "" {
+		t.Fatal("the sanity harness must provide an NFS server, export, and miami executable")
+	}
+	writeFile(t, params, fmt.Sprintf("kind: volume\ntransport.kind: nfs3\ntransport.server: %q\ntransport.export: %q\nencryption: 'off'\n", server, export))
 
 	pvs := &kubefake.Reader{}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	ctrl, err := NewController(ControllerOptions{Root: root, Mounter: mount.New(10 * time.Second), PVs: pvs, Log: log, AllowDirectoryKind: true})
+	ctrl, err := NewController(ControllerOptions{Root: root, Mounter: mount.New(10 * time.Second), PVs: pvs, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +140,24 @@ func TestSanity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = store.Close() }()
+	manager, err := systemd.New(systemd.DefaultSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closer, ok := manager.(io.Closer); ok {
+		defer func() { _ = closer.Close() }()
+	}
+	vol, err := volitem.New(volitem.Config{
+		Root: nodeRoot, BinDir: filepath.Join(dir, "bin"), CacheDir: cache,
+		Tools: tool.Real(), Systemd: manager, NBD: nbd.Real(volitem.DefaultSysfs), Holder: holder.Real{},
+		Mounter: mounter, Dial: volitem.DialBlockd, Node: sanityNode, BinaryHash: "sanity", Exe: exe, Logger: log,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	rec, err := reconcile.New(store, mounter, reconcile.Options{
+		Items:          []item.Item{vol},
 		TransportsRoot: nodeRoot, StageRoot: stageRoot, Interval: time.Second, Logger: log,
 	})
 	if err != nil {
@@ -226,7 +205,10 @@ func TestSanity(t *testing.T) {
 		"-csi.testvolumeparameters=" + params,
 		"-csi.mountdir=" + filepath.Join(dir, "target"),
 		"-csi.stagingdir=" + filepath.Join(stageRoot, "staging"),
-		"-ginkgo.skip=" + strings.Join(sanitySkips, "|"),
+		"-csi.testvolumesize=67108864",
+		"-csi.testvolumeexpandsize=134217728",
+		// ControllerPublishVolume validates mount access and does not look up nodes.
+		"-ginkgo.skip=ControllerPublishVolume should fail when the node does not exist",
 		"-ginkgo.v",
 	}
 	cmd := exec.CommandContext(ctx, sanity, args...) //nolint:gosec // the pinned csi-sanity found on PATH

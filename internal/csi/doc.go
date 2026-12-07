@@ -14,15 +14,11 @@
 // read costs the answer its usage, not the call its success.
 //
 // The controller is stateless. It holds no record of the volumes it made; the
-// directory on the transport is the volume, and the PersistentVolume that
-// Kubernetes keeps is the record of where it is. CreateVolume mounts the
-// StorageClass's transport under the controller's own root and makes the
-// volume's directory there. DeleteVolume receives only the volume ID, so it
-// reads the PV to learn which transport and subdirectory the volume lives in,
-// and removes the directory. Publish and unpublish accept everything and
-// record nothing; they exist so that a later milestone needs no capability
-// change. ListVolumes walks the transports the controller currently has
-// mounted, and is best-effort.
+// remote transport holds the volume's chunks and generations, and the PV
+// records its location and geometry. CreateVolume prepares the backing
+// directory. DeleteVolume reads the PV, checks the holder and removes the
+// directory. The node manages attachment. ListVolumes verifies candidates
+// on mounted transports against their PVs or recent creates.
 //
 // Deleting is the one destructive operation, so it is built to do nothing
 // when it is in doubt: every condition under which it removes a directory is

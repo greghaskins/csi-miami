@@ -2,6 +2,7 @@ package volume
 
 import (
 	"maps"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ const del = "\x00delete"
 // the provisioner's metadata, with overrides applied.
 func nfsParams(overrides map[string]string) map[string]string {
 	p := map[string]string{
-		"kind":                             "directory",
+		"kind":                             "volume",
 		"transport.kind":                   "nfs3",
 		"transport.server":                 "nas.example.com",
 		"transport.export":                 "/export/data",
@@ -48,49 +49,49 @@ func TestParseParameters(t *testing.T) {
 		{
 			name:   "nfs3 with no subdir",
 			params: nfsParams(nil),
-			want:   Params{Kind: KindDirectory, Transport: nfs, Tokens: tokens},
+			want:   Params{Kind: KindVolume, Volume: defaultTestParams(), Transport: nfs, Tokens: tokens},
 		},
 		{
 			name:   "explicit subdir",
 			params: nfsParams(map[string]string{"subdir": "${pvc.namespace}/${pvc.name}"}),
-			want:   Params{Kind: KindDirectory, Transport: nfs, SubdirTemplate: "${pvc.namespace}/${pvc.name}", Tokens: tokens},
+			want:   Params{Kind: KindVolume, Volume: defaultTestParams(), Transport: nfs, SubdirTemplate: "${pvc.namespace}/${pvc.name}", Tokens: tokens},
 		},
 		{
 			name:   "explicit empty subdir means no prefix",
 			params: nfsParams(map[string]string{"subdir": ""}),
-			want:   Params{Kind: KindDirectory, Transport: nfs, Tokens: tokens},
+			want:   Params{Kind: KindVolume, Volume: defaultTestParams(), Transport: nfs, Tokens: tokens},
 		},
 		{
 			name: "local without provisioner metadata",
 			params: map[string]string{
-				"kind": "directory", "transport.kind": "local", "transport.path": "/export/data",
+				"kind": "volume", "transport.kind": "local", "transport.path": "/export/data",
 			},
-			want: Params{Kind: KindDirectory, Transport: transport.Spec{Kind: "local", Path: "/export/data"}},
+			wantErr: "local is not supported",
 		},
 		{
 			name:   "transport is normalized",
 			params: nfsParams(map[string]string{"transport.server": "NAS.Example.com", "transport.export": "/export/data/"}),
-			want:   Params{Kind: KindDirectory, Transport: nfs, Tokens: tokens},
+			want:   Params{Kind: KindVolume, Volume: defaultTestParams(), Transport: nfs, Tokens: tokens},
 		},
 		{
 			name:   "other csi.storage.k8s.io keys are ignored, pv/name is not a token",
 			params: nfsParams(map[string]string{"csi.storage.k8s.io/pv/annotations": "x", "csi.storage.k8s.io/future": "y"}),
-			want:   Params{Kind: KindDirectory, Transport: nfs, Tokens: tokens},
+			want:   Params{Kind: KindVolume, Volume: defaultTestParams(), Transport: nfs, Tokens: tokens},
 		},
 
 		{name: "no parameters", params: nil, wantErr: "parameter kind is required"},
 		{name: "missing kind", params: nfsParams(map[string]string{"kind": del}), wantErr: "parameter kind is required"},
-		{name: "empty kind", params: nfsParams(map[string]string{"kind": ""}), wantErr: "parameter kind must be directory"},
-		{name: "unknown kind", params: nfsParams(map[string]string{"kind": "image"}), wantErr: "parameter kind must be directory"},
+		{name: "empty kind", params: nfsParams(map[string]string{"kind": ""}), wantErr: "parameter kind must be volume"},
+		{name: "unknown kind", params: nfsParams(map[string]string{"kind": "image"}), wantErr: "parameter kind must be volume"},
 		{name: "missing transport.kind", params: nfsParams(map[string]string{"transport.kind": del}), wantErr: "transport.kind is required"},
 		{name: "unknown transport.kind", params: nfsParams(map[string]string{"transport.kind": "smb"}), wantErr: "transport.kind must be"},
 		{name: "nfs3 without server", params: nfsParams(map[string]string{"transport.server": del}), wantErr: "transport.server is required"},
 		{name: "nfs3 without export", params: nfsParams(map[string]string{"transport.export": del}), wantErr: "transport.export is required"},
 		{name: "nfs3 export is the root", params: nfsParams(map[string]string{"transport.export": "/"}), wantErr: "filesystem root"},
-		{name: "local without path", params: map[string]string{"kind": "directory", "transport.kind": "local"}, wantErr: "transport.path is required"},
+		{name: "local without path", params: map[string]string{"kind": "volume", "transport.kind": "local"}, wantErr: "transport.path is required"},
 
 		{name: "unknown parameter", params: nfsParams(map[string]string{"subDir": "x"}), wantErr: `unknown parameter "subDir"`},
-		{name: "parameter names are case sensitive", params: nfsParams(map[string]string{"Kind": "directory"}), wantErr: `unknown parameter "Kind"`},
+		{name: "parameter names are case sensitive", params: nfsParams(map[string]string{"Kind": "volume"}), wantErr: `unknown parameter "Kind"`},
 		{name: "typo in transport key", params: nfsParams(map[string]string{"transport.servr": "x"}), wantErr: "unknown parameter"},
 		{name: "similar prefix is not csi.storage.k8s.io", params: nfsParams(map[string]string{"csi.storage.k8s.io": "x"}), wantErr: "unknown parameter"},
 	}
@@ -105,7 +106,7 @@ func TestParseParameters(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseParameters() = %v", err)
 			}
-			if got != tc.want {
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("ParseParameters() = %+v, want %+v", got, tc.want)
 			}
 		})
@@ -149,27 +150,27 @@ func TestNewContext(t *testing.T) {
 		{
 			name:   "no subdir is no prefix",
 			params: nfsParams(nil),
-			want:   Context{Kind: KindDirectory, Transport: nfs},
+			want:   Context{Kind: KindVolume, Volume: defaultTestParams(), Transport: nfs},
 		},
 		{
 			name:   "empty subdir is no prefix",
 			params: nfsParams(map[string]string{"subdir": ""}),
-			want:   Context{Kind: KindDirectory, Transport: nfs},
+			want:   Context{Kind: KindVolume, Volume: defaultTestParams(), Transport: nfs},
 		},
 		{
 			name:   "namespace and name tokens",
 			params: nfsParams(map[string]string{"subdir": "${pvc.namespace}/${pvc.name}"}),
-			want:   Context{Kind: KindDirectory, Transport: nfs, Subdir: "team-a/data"},
+			want:   Context{Kind: KindVolume, Volume: defaultTestParams(), Transport: nfs, Subdir: "team-a/data"},
 		},
 		{
 			name:   "template that cleans to dot is no prefix",
 			params: nfsParams(map[string]string{"subdir": "./"}),
-			want:   Context{Kind: KindDirectory, Transport: nfs},
+			want:   Context{Kind: KindVolume, Volume: defaultTestParams(), Transport: nfs},
 		},
 		{
 			name:   "forged pv/name does not steer anything",
 			params: nfsParams(map[string]string{"subdir": "x", "csi.storage.k8s.io/pv/name": "../../etc"}),
-			want:   Context{Kind: KindDirectory, Transport: nfs, Subdir: "x"},
+			want:   Context{Kind: KindVolume, Volume: defaultTestParams(), Transport: nfs, Subdir: "x"},
 		},
 		{
 			name:    "pv.name token is withdrawn",
@@ -213,7 +214,7 @@ func TestNewContext(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewContext() = %v", err)
 			}
-			if got != tc.want {
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("NewContext() = %+v, want %+v", got, tc.want)
 			}
 		})

@@ -91,15 +91,6 @@ func existsOn(_ context.Context, run func(argv ...string) (string, error), flag,
 	return false, err
 }
 
-// restartNode restarts a kind node's container: every mount in its namespace
-// is gone and the kubelet starts from nothing, which is what a reboot of the
-// machine does to the driver. The node's disk (the container's file system
-// and volumes) survives, as a machine's does.
-func restartNode(ctx context.Context, node string) error {
-	_, err := docker(ctx, "restart", "--time", "5", node)
-	return err
-}
-
 // nodeIntent is the part of the node's intent record the test reads: which
 // volume, where it is staged and where it is published.
 type nodeIntent struct {
@@ -139,8 +130,7 @@ func shortDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 // nodeIntentCount is the number of volumes the node plugin has a record for,
-// which is the number of volumes staged on the node: the stage leaves no mount
-// to count.
+// which is the number of volumes staged on the node.
 func nodeIntentCount(ctx context.Context, node string) (int, error) {
 	out, err := nodeExec(ctx, node, "ls", intentDir)
 	if err != nil {

@@ -68,26 +68,14 @@ type Intent struct {
 	// the item's directory is <transport mount>/<Subdir>/<volume name>, and
 	// volume.Context.Dir computes it.
 	Subdir string
-	// Mode is the mode the node gives the item directory when it creates it,
-	// as the volume context carries it (volume.Context.Mode): four octal
-	// digits, or empty for the default. Informational for a version 1 reader,
-	// which ignores it and so creates with the default: no Version bump.
+	// Mode records the permissions requested for the backing directory.
 	Mode       string
 	StagePath  string
 	Publishes  []Publish
 	MountFlags []string
 	// AccessMode is the name of a CSI access mode, such as
-	// "MULTI_NODE_MULTI_WRITER".
+	// "SINGLE_NODE_WRITER".
 	AccessMode string
-
-	// EnsureItem says the node may create the item directory if it is
-	// missing: set at the first stage of a local volume, cleared after the
-	// item has converged once. A record without it (every record from before
-	// the field) never creates, so a directory that has gone missing from a
-	// disk that was not mounted, or after a reboot, is reported and not
-	// replaced by an empty one. Informational for a version 1 reader, which
-	// ignores it and so never creates: no Version bump.
-	EnsureItem bool
 
 	// Unstaging says an unstage of the volume has begun and not finished: the
 	// reconciler does not converge a volume with the mark (no remount, no
@@ -112,10 +100,7 @@ type Intent struct {
 	// the record says should be true.
 	Generation uint64
 
-	// Volume holds the parameters of a volume of kind volume, nil for a
-	// directory. A version 1 reader ignores it (it never learns of a volume
-	// kind), so adding it needs no Version bump; a directory record has none
-	// and its bytes are unchanged.
+	// Volume holds the chunk-backed volume parameters.
 	Volume *volume.VolumeParams
 	// Epoch is the holder epoch the node acquired the volume at, 0 for a
 	// record with none. Informational for a version 1 reader.
@@ -158,7 +143,7 @@ func (in Intent) Context() volume.Context {
 // A record is sound when: the version is Version; the volume ID has the form
 // <kind>:<name> with Kind known and equal to the ID's kind; the transport
 // kind is known, the fields it needs are set and the others empty; every
-// path (export, local path, stage path, publish targets) is absolute,
+// path (export, stage path, publish targets) is absolute,
 // cleaned, free of control characters, shorter than 4096 bytes and not "/";
 // the subdir is empty or relative, cleaned and free of ".." and control
 // characters; the mode is empty or four octal digits; publish targets are unique, none is the stage path or inside
@@ -181,8 +166,8 @@ func (in Intent) Validate() error {
 	if kind != in.Kind {
 		return errors.New("kind does not match the kind of volumeID")
 	}
-	if (in.Kind == volume.KindVolume) != (in.Volume != nil) {
-		return errors.New("volume parameters are required for kind volume and allowed for no other kind")
+	if in.Volume == nil {
+		return errors.New("volume parameters are required for kind volume")
 	}
 	if len(Escape(in.VolumeID)) > maxEscapedIDLen {
 		return errors.New("volumeID is too long to be a file name")
@@ -243,14 +228,6 @@ func validateTransport(t transport.Spec) error {
 			return errors.New("transport.path must be empty for nfs3")
 		}
 		return checkAbsPath("transport.export", t.Export)
-	case transport.KindLocal:
-		if t.Server != "" {
-			return errors.New("transport.server must be empty for local")
-		}
-		if t.Export != "" {
-			return errors.New("transport.export must be empty for local")
-		}
-		return checkAbsPath("transport.path", t.Path)
 	default:
 		return errors.New("transport.kind is not a known transport kind")
 	}

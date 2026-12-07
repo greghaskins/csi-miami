@@ -18,6 +18,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/greghaskins/csi-miami/internal/intent"
+	"github.com/greghaskins/csi-miami/internal/item"
+	volitem "github.com/greghaskins/csi-miami/internal/item/volume"
 	"github.com/greghaskins/csi-miami/internal/mount/fake"
 	"github.com/greghaskins/csi-miami/internal/reconcile"
 )
@@ -77,10 +79,19 @@ func (b *keyedBackend) StageWith(ctx context.Context, in intent.Intent, k reconc
 	return b.NodeBackend.StageWith(ctx, in, k)
 }
 
+// unavailableDevice lets the reconciler persist the intent and return a stage
+// error without starting a block server. Its other item methods use the NBD
+// implementation, including the path the reconciler records for a publish.
+type unavailableDevice struct{ item.Item }
+
+func (unavailableDevice) Converge(context.Context, intent.Intent, item.Observed) error {
+	return item.ErrPrerequisiteMissing
+}
+
 func TestKeyNeverInLogsOrIntent(t *testing.T) {
 	t.Parallel()
 	dir := resolved(t, t.TempDir())
-	for _, d := range []string{"nodes", "stage", "host"} {
+	for _, d := range []string{"nodes", "stage"} {
 		if err := os.Mkdir(filepath.Join(dir, d), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -93,6 +104,7 @@ func TestKeyNeverInLogsOrIntent(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 	rec, err := reconcile.New(store, &fake.Mounter{}, reconcile.Options{
+		Items:          []item.Item{unavailableDevice{&volitem.Item{}}},
 		TransportsRoot: filepath.Join(dir, "nodes"), StageRoot: filepath.Join(dir, "stage"), Interval: time.Hour, Logger: log,
 	})
 	if err != nil {
@@ -114,8 +126,7 @@ func TestKeyNeverInLogsOrIntent(t *testing.T) {
 	}
 
 	stagePath := filepath.Join(dir, "stage", "x", "globalmount")
-	vc := localCtx
-	vc.Transport.Path = filepath.Join(dir, "host")
+	vc := nodeCtx
 	secrets := map[string]string{"key": testKey, "previousKey": testPrevious}
 	sreq := stageReq()
 	sreq.StagingTargetPath = stagePath

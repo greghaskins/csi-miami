@@ -65,8 +65,7 @@ type Context struct {
 	// is. DirMode gives it as a number.
 	Mode string
 
-	// Volume holds the parameters of a volume of kind volume; nil for a
-	// directory. Compare Contexts with Equal, not ==.
+	// Volume holds the chunk-backed volume parameters. Compare Contexts with Equal.
 	Volume *VolumeParams
 }
 
@@ -78,18 +77,16 @@ func (c Context) DirMode() uint32 { return ModeBits(c.Mode) }
 // NewContext produces. The error carries the gRPC code InvalidArgument.
 func (c Context) Validate() error {
 	if !c.Kind.Valid() {
-		return invalid("volume context " + keyKind + " must be directory or volume")
+		return invalid("volume context " + keyKind + " must be volume")
 	}
-	if (c.Kind == KindVolume) != (c.Volume != nil) {
-		return invalid("volume parameters belong to kind " + string(KindVolume) + " and to no other")
+	if c.Volume == nil {
+		return invalid("volume parameters are required")
 	}
-	if c.Volume != nil {
-		if c.Transport.Kind == transport.KindLocal {
-			return invalid("kind " + string(KindVolume) + " needs a remote transport: transport.kind local is not supported")
-		}
-		if err := c.Volume.check(); err != nil {
-			return err
-		}
+	if c.Transport.Kind == transport.KindLocal {
+		return invalid("kind " + string(KindVolume) + " needs a remote transport: transport.kind local is not supported")
+	}
+	if err := c.Volume.check(); err != nil {
+		return err
 	}
 	if err := c.Transport.Validate(); err != nil {
 		return err
@@ -217,19 +214,14 @@ func DecodeContext(m map[string]string) (Context, error) {
 		Subdir: m[keySubdir],
 		Mode:   m[keyMode],
 	}
-	if c.Kind == KindVolume {
-		v, err := decodeVolume(m)
-		if err != nil {
-			return Context{}, err
-		}
-		c.Volume = &v
-	} else {
-		for _, k := range volumeKeys {
-			if _, set := m[k]; set {
-				return Context{}, invalid("volume context key " + k + " is only for kind " + string(KindVolume))
-			}
-		}
+	if !c.Kind.Valid() {
+		return Context{}, invalid("volume context " + keyKind + " must be volume")
 	}
+	v, err := decodeVolume(m)
+	if err != nil {
+		return Context{}, err
+	}
+	c.Volume = &v
 	if err := c.Validate(); err != nil {
 		return Context{}, err
 	}

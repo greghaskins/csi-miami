@@ -1,6 +1,6 @@
 package volume
 
-// DefaultMode is the mode of a directory item the driver creates when the
+// DefaultMode is the mode of a new volume backing directory when the
 // StorageClass sets none.
 const DefaultMode uint32 = 0o755
 

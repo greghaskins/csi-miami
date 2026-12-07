@@ -14,7 +14,6 @@ import (
 	"github.com/greghaskins/csi-miami/internal/blockd"
 	"github.com/greghaskins/csi-miami/internal/intent"
 	"github.com/greghaskins/csi-miami/internal/item"
-	"github.com/greghaskins/csi-miami/internal/transport"
 	"github.com/greghaskins/csi-miami/internal/volume"
 )
 
@@ -128,7 +127,7 @@ func newGenEnv(t *testing.T, mods ...func(*Options)) *genEnv {
 		Version:   intent.Version,
 		VolumeID:  "volume:" + pvc1,
 		Kind:      volume.KindVolume,
-		Transport: transport.Spec{Kind: transport.KindLocal, Path: e.host("a")},
+		Transport: testExport(e.host("a")),
 		StagePath: e.stage(pvc1), AccessMode: "SINGLE_NODE_WRITER",
 	}
 	in.Volume = &volume.VolumeParams{ChunkSize: 1 << 20, CacheSize: genCache, Size: genCache, Encryption: true,
@@ -523,7 +522,7 @@ func TestGenerationOptionsAreValidated(t *testing.T) {
 		{"zero", GenerationOptions{}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opts := Options{TransportsRoot: e.tRoot, StageRoot: e.sRoot, Generations: tc.g}
+			opts := Options{TransportsRoot: e.tRoot, StageRoot: e.sRoot, Generations: tc.g, Items: e.r.opts.Items}
 			_, err := New(e.store, e.sim, opts)
 			switch {
 			case tc.want == "" && err != nil:

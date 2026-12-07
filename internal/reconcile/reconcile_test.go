@@ -40,7 +40,7 @@ func (e *env) stageAndPublish(in intent.Intent, uid string, readOnly bool) strin
 
 // ---- converge ----
 
-func TestStageMountsTheTransportAndNothingAtTheStagePath(t *testing.T) {
+func TestStageMountsTheTransportAndVolume(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.start()
@@ -48,18 +48,15 @@ func TestStageMountsTheTransportAndNothingAtTheStagePath(t *testing.T) {
 
 	mustNil(t, "Stage", e.r.Stage(bg, in))
 
-	if !e.isBind(e.tdir("a"), e.host("a")) {
-		t.Error("the transport is not a bind of the host directory")
+	if !e.transportMounted("a") {
+		t.Error("the transport is not mounted")
 	}
-	e.noStageMount(in)
-	want := []fake.Call{
-		{Op: fake.OpBind, Source: e.host("a"), Target: e.tdir("a")},
-	}
-	if got := e.sim.mutating(); !slices.Equal(got, want) {
-		t.Errorf("calls:\n got %+v\nwant %+v", got, want)
+	e.stageMounted(in)
+	if calls := e.sim.mutating(); len(calls) != 1 || calls[0].Op != fake.OpMount || calls[0].Target != e.tdir("a") {
+		t.Errorf("unexpected mount calls: %+v", calls)
 	}
 	id := in.Transport.ID()
-	if !e.metrics.transports["local/"+id] || e.metrics.intents["directory"] != 1 {
+	if !e.metrics.transports["nfs3/"+id] || e.metrics.intents["volume"] != 1 {
 		t.Errorf("metrics: transports %v, intents %v", e.metrics.transports, e.metrics.intents)
 	}
 	// A second Stage is a no-op for the kernel.
@@ -96,7 +93,7 @@ func TestAdoptionAfterRestartMakesNoCalls(t *testing.T) {
 }
 
 // A reboot loses every mount and keeps the store: the first pass brings the
-// transport and the publish back, and still nothing at the stage path.
+// transport and the publish back, and the stage mount back.
 func TestRebootRestoresEverything(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -108,10 +105,10 @@ func TestRebootRestoresEverything(t *testing.T) {
 	e.sim.clear()
 	e.passOn(e.newReconciler())
 
-	if !e.isBind(e.tdir("a"), e.host("a")) || !e.isBind(target, e.srcOf(in)) {
+	if !e.transportMounted("a") || !e.isBind(target, e.srcOf(in)) {
 		t.Errorf("not restored; table: %+v", e.sim.table())
 	}
-	e.noStageMount(in)
+	e.stageMounted(in)
 }
 
 func TestConvergeStopsAtTheFirstFailingStepForThatVolume(t *testing.T) {
@@ -169,9 +166,9 @@ func TestConvergeStopsAtTheFirstFailingStepForThatVolume(t *testing.T) {
 			wantStep: "item",
 		},
 		{
-			name: "the host directory is missing",
+			name: "the export is missing",
 			prepare: func(e *env, _ intent.Intent) {
-				mustNil(t, "remove", os.RemoveAll(e.host("a")))
+				e.sim.FailOp(fake.OpMount, e.tdir("a"), fs.ErrNotExist)
 			},
 			want:     []error{ErrTransportUnavailable, fs.ErrNotExist},
 			noBinds:  true,
@@ -275,7 +272,7 @@ func TestPublishAddChangeRemove(t *testing.T) {
 	if _, ok := e.visible(t2); !ok {
 		t.Error("the second target went with it")
 	}
-	e.noStageMount(in)
+	e.stageMounted(in)
 	got, _ = e.intentOf(in.VolumeID)
 	if len(got.Publishes) != 1 || got.Publishes[0].TargetPath != t2 {
 		t.Errorf("publishes = %+v", got.Publishes)
@@ -317,10 +314,10 @@ func TestPublishCreatesTheTargetTreeButConvergeCreatesOnlyTheLeaf(t *testing.T) 
 	if _, err := os.Stat(filepath.Join(e.base, "kubelet", "pods")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the pod tree was made again: %v", err)
 	}
-	if !e.isBind(e.tdir("a"), e.host("a")) {
+	if !e.transportMounted("a") {
 		t.Error("the transport was not restored")
 	}
-	e.noStageMount(in)
+	e.stageMounted(in)
 }
 
 // A NodePublish that failed is never followed by a NodeUnpublish, so a record
@@ -428,7 +425,7 @@ func TestPublishOfAnUnknownVolume(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.start()
-	err := e.r.Publish(bg, "directory:pvc-nope", intent.Publish{TargetPath: e.target("pod1")})
+	err := e.r.Publish(bg, "volume:pvc-nope", intent.Publish{TargetPath: e.target("pod1")})
 	if !errors.Is(err, ErrUnknownVolume) {
 		t.Fatalf("got %v, want ErrUnknownVolume", err)
 	}
@@ -495,10 +492,10 @@ func TestStageValidation(t *testing.T) {
 func TestRelativeTargetPathsAreRefused(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	if err := e.r.Publish(bg, "directory:x", intent.Publish{TargetPath: "rel/path"}); err == nil {
+	if err := e.r.Publish(bg, "volume:x", intent.Publish{TargetPath: "rel/path"}); err == nil {
 		t.Error("Publish accepted a relative path")
 	}
-	if err := e.r.Unpublish(bg, "directory:x", "rel/path"); err == nil {
+	if err := e.r.Unpublish(bg, "volume:x", "rel/path"); err == nil {
 		t.Error("Unpublish accepted a relative path")
 	}
 }
@@ -524,15 +521,15 @@ func TestUnstageRemovesTheBindsAndTheIntentAndLeavesTheTransport(t *testing.T) {
 	if _, ok := e.intentOf(in.VolumeID); ok {
 		t.Error("the intent is still recorded")
 	}
-	// Only the publish is unmounted: there is no mount at the stage path.
+	// The publish must be released before its stage.
 	var order []string
 	for _, c := range e.sim.mutating() {
 		if c.Op == fake.OpUnmount {
 			order = append(order, c.Target)
 		}
 	}
-	if !slices.Equal(order, []string{target}) {
-		t.Errorf("unmounts = %v, want only the publish", order)
+	if !slices.Equal(order, []string{target, in.StagePath}) {
+		t.Errorf("unmounts = %v, want the publish, then the stage", order)
 	}
 	// And it is idempotent, without calls.
 	e.sim.Reset()
@@ -624,7 +621,7 @@ func TestUnstageLeavesMountsThatAreNotOurs(t *testing.T) {
 		if m, ok := e.visible(target); !ok || m.FSType != "tmpfs" {
 			t.Error("the foreign mount at the target was removed")
 		}
-		e.noStageMount(in)
+		e.stageMounted(in)
 		if _, ok := e.intentOf(in.VolumeID); !ok {
 			t.Error("the record was deleted")
 		}
@@ -639,7 +636,7 @@ func TestUnstageOfAVolumeWithoutAnIntent(t *testing.T) {
 	// Unstage nudges, though nothing says which volume it was.
 	stray := filepath.Join(e.sRoot, "gone", "globalmount")
 	e.sim.addMount(stray, "tmpfs", "tmpfs")
-	mustNil(t, "Unstage", e.r.Unstage(bg, "directory:pvc-gone"))
+	mustNil(t, "Unstage", e.r.Unstage(bg, "volume:pvc-gone"))
 	waitUntil(t, "the stray to be collected", func() bool { _, ok := e.visible(stray); return !ok })
 }
 
@@ -706,7 +703,7 @@ func TestIdleTransportIsUnmountedOnlyAfterTheTTL(t *testing.T) {
 	}
 	// Labelled by kind when this process had mounted it, "unknown" if not.
 	id := in.Transport.ID()
-	if e.metrics.transports["local/"+id] || e.metrics.transports["unknown/"+id] {
+	if e.metrics.transports["nfs3/"+id] || e.metrics.transports["unknown/"+id] {
 		t.Errorf("transport gauges = %v, want the idle one false", e.metrics.transports)
 	}
 }
@@ -832,13 +829,13 @@ func TestBlockedTransportTimesOutAndOtherTransportsStillConverge(t *testing.T) {
 	if d := time.Since(started); d > 20*time.Second {
 		t.Errorf("the pass took %v", d)
 	}
-	if !e.isBind(e.tdir("b"), e.host("b")) {
+	if !e.transportMounted("b") {
 		t.Error("v2 did not converge in the same pass")
 	}
 	// The hung transport was tried once, not once per volume.
 	n := 0
 	for _, c := range e.sim.Calls() {
-		if c.Op == fake.OpBind && c.Target == e.tdir("a") {
+		if c.Op == fake.OpMount && c.Target == e.tdir("a") {
 			n++
 		}
 	}
@@ -860,8 +857,7 @@ func TestAHungItemDirectoryIsNotStattedAgainWhileTheFirstStatIsStuck(t *testing.
 	release := make(chan struct{})
 	var stats atomicCount
 	e := newEnv(t)
-	d, err := e.dirItem(20*time.Millisecond, func() { stats.add(); <-release })
-	mustNil(t, "item", err)
+	d := e.stageItem(20*time.Millisecond, func() { stats.add(); <-release })
 	e.r = e.newReconciler(func(o *Options) { o.Items = []item.Item{d} })
 
 	v1 := e.vol("a", pvc1)
@@ -899,7 +895,7 @@ func TestMounterBusyIsSurfacedWithoutStackingCalls(t *testing.T) {
 	e := newEnv(t)
 	e.start()
 	in := e.vol("a", pvc1)
-	e.sim.FailOp(fake.OpBind, e.tdir("a"), mount.ErrBusy)
+	e.sim.FailOp(fake.OpMount, e.tdir("a"), mount.ErrBusy)
 
 	for i := 1; i <= 3; i++ {
 		err := e.r.Stage(bg, in)
@@ -908,7 +904,7 @@ func TestMounterBusyIsSurfacedWithoutStackingCalls(t *testing.T) {
 		}
 		n := 0
 		for _, c := range e.sim.Calls() {
-			if c.Op == fake.OpBind && c.Target == e.tdir("a") {
+			if c.Op == fake.OpMount && c.Target == e.tdir("a") {
 				n++
 			}
 		}
@@ -916,7 +912,7 @@ func TestMounterBusyIsSurfacedWithoutStackingCalls(t *testing.T) {
 			t.Fatalf("after %d attempts, %d binds of the transport were started", i, n)
 		}
 	}
-	e.sim.FailOp(fake.OpBind, e.tdir("a"), nil)
+	e.sim.FailOp(fake.OpMount, e.tdir("a"), nil)
 	mustNil(t, "Stage", e.r.Stage(bg, in))
 }
 
@@ -1053,7 +1049,7 @@ func TestTimerPassRepairsAVolume(t *testing.T) {
 
 	e.sim.remove(e.tdir("a")) // something unmounted it behind our back
 	e.freshPass(func() { ticks <- time.Time{} })
-	if !e.isBind(e.tdir("a"), e.host("a")) {
+	if !e.transportMounted("a") {
 		t.Error("the timer pass did not restore the transport")
 	}
 }
@@ -1065,7 +1061,7 @@ func TestRunConvergesOnceAtStart(t *testing.T) {
 	mustNil(t, "save", e.store.Save(in))
 	e.start()
 	e.waitPasses(1)
-	if !e.isBind(e.tdir("a"), e.host("a")) {
+	if !e.transportMounted("a") {
 		t.Error("the start pass did not converge")
 	}
 }
@@ -1173,13 +1169,13 @@ func TestIntentGaugesFollowTheStore(t *testing.T) {
 	in := e.vol("a", pvc1)
 	mustNil(t, "save", e.store.Save(in))
 	e.pass()
-	if e.metrics.intents["directory"] != 1 {
+	if e.metrics.intents["volume"] != 1 {
 		t.Fatalf("intents = %v", e.metrics.intents)
 	}
 	mustNil(t, "delete", e.store.Delete(in.VolumeID))
 	e.pass()
-	if v, ok := e.metrics.intents["directory"]; !ok || v != 0 {
-		t.Errorf("intents = %v, want the directory gauge back at 0", e.metrics.intents)
+	if v, ok := e.metrics.intents["volume"]; !ok || v != 0 {
+		t.Errorf("intents = %v, want the volume gauge back at 0", e.metrics.intents)
 	}
 }
 
@@ -1188,7 +1184,7 @@ func TestIntentGaugesFollowTheStore(t *testing.T) {
 func TestNewValidation(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	good := Options{TransportsRoot: e.tRoot, StageRoot: e.sRoot}
+	good := Options{TransportsRoot: e.tRoot, StageRoot: e.sRoot, Items: []item.Item{e.stageItem(time.Second, nil)}}
 	tests := []struct {
 		name  string
 		store *intent.Store
@@ -1203,9 +1199,9 @@ func TestNewValidation(t *testing.T) {
 		{"stage root inside the transports root", e.store, e.sim, func(o *Options) { o.StageRoot = filepath.Join(o.TransportsRoot, "stage") }},
 		{"transports root inside the stage root", e.store, e.sim, func(o *Options) { o.TransportsRoot = filepath.Join(o.StageRoot, "t") }},
 		{"the same root twice", e.store, e.sim, func(o *Options) { o.StageRoot = o.TransportsRoot }},
+		{"no items", e.store, e.sim, func(o *Options) { o.Items = nil }},
 		{"two items of one kind", e.store, e.sim, func(o *Options) {
-			d, err := e.dirItem(0, nil)
-			mustNil(t, "item", err)
+			d := e.stageItem(0, nil)
 			o.Items = []item.Item{d, d}
 		}},
 	}
@@ -1232,9 +1228,8 @@ func TestNewValidation(t *testing.T) {
 	}
 }
 
-// A publish binds the item directory beneath the transport's mount point, so
-// that the Mounter opens it with openat2 relative to that directory.
-func TestPublishBindsBeneathTheTransportMountPoint(t *testing.T) {
+// A publish uses the stage itself as the root for secure path resolution.
+func TestPublishBindsBeneathTheStageMount(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.start()
@@ -1244,8 +1239,8 @@ func TestPublishBindsBeneathTheTransportMountPoint(t *testing.T) {
 	for _, c := range e.sim.Calls() {
 		if c.Op == fake.OpBind && c.Target == target {
 			found = true
-			if c.Root != e.tdir("a") || c.Source != e.srcOf(in) {
-				t.Errorf("publish bind = %+v, want root %s and source %s", c, e.tdir("a"), e.srcOf(in))
+			if c.Root != in.StagePath || c.Source != e.srcOf(in) {
+				t.Errorf("publish bind = %+v, want root %s and source %s", c, in.StagePath, e.srcOf(in))
 			}
 		}
 	}

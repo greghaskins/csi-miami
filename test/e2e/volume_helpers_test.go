@@ -33,8 +33,6 @@ import (
 	"github.com/greghaskins/csi-miami/internal/volume"
 )
 
-// The volume kind's tests (exit criteria 1 to 9 of the M2 plan) run in the
-// nfs3 variant only: a volume lives on a remote transport.
 const (
 	// The example classes of deploy/kustomize/examples. Each test makes a copy
 	// of one with a short generation interval (see volumeClass).
@@ -73,16 +71,12 @@ while true; do
 done
 `
 
-// needVolumeKind skips the test unless the run is for nfs3 and then checks that
-// both workers' node plugins can serve the kind: every prerequisite of the
+// needVolumeKind checks that both workers can stage a volume: every feature of the
 // node's probe is present (the nbd and device-mapper nodes, the Adiantum
 // cipher, systemd's private socket and the cache directory). A node that lacks
 // one fails the test with the feature named, never skips it.
 func (e *env) needVolumeKind(t *testing.T) {
 	t.Helper()
-	if e.Transport != transportNFS3 {
-		t.Skip("the volume kind keeps its chunks on a remote transport; this run is for " + e.Transport + ", and the volume tests run in the nfs3 variant only")
-	}
 	for _, node := range e.workers(t) {
 		e.waitFor(t, "the node plugin on "+node+" to report every prerequisite of the volume kind", func(ctx context.Context) (string, bool, error) {
 			p, err := e.nodePluginPod(ctx, node)
@@ -214,13 +208,6 @@ func (n *testNS) createVolumePVC(t *testing.T, class, name, size string) {
 	if err != nil {
 		t.Fatalf("creating PVC %s/%s: %v", n.Name, name, err)
 	}
-}
-
-// volumeVol waits for the claim to bind and decodes its volume, which must be
-// a volume of the volume kind on the nfs3 transport.
-func (n *testNS) volumeVol(t *testing.T, claim string) volumeInfo {
-	t.Helper()
-	return n.volumeOfKind(t, claim, volume.KindVolume, transportNFS3)
 }
 
 // holderFile is the holder file of a volume as the NFS server holds it.

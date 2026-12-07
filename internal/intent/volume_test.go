@@ -79,42 +79,12 @@ func TestVolumeIntentLoads(t *testing.T) {
 	}
 }
 
-// TestIntentGoldenBytesUnchanged: a directory record carries neither the
-// volume nor the epoch field, so the version 1 golden bytes stay as they
-// were.
-func TestIntentGoldenBytesUnchanged(t *testing.T) {
-	t.Parallel()
-	b, err := goldenIntent().MarshalJSON()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{`"volume"`, `"epoch"`} {
-		if strings.Contains(string(b), key) {
-			t.Errorf("a directory record has %s: %s", key, b)
-		}
-	}
-	s, dir := openStore(t)
-	mustSave(t, s, goldenIntent())
-	written, err := os.ReadFile(filepath.Join(dir, Escape(goldenIntent().VolumeID)+".json")) // #nosec G304 -- test file
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(written) != string(readGolden(t)) {
-		t.Fatalf("the directory record's bytes changed:\n%s", written)
-	}
-}
-
 func TestVolumeKindNeedsVolumeParams(t *testing.T) {
 	t.Parallel()
 	in := volumeIntent()
 	in.Volume = nil
 	if in.Validate() == nil {
 		t.Error("a volume record without parameters validates")
-	}
-	d := goldenIntent()
-	d.Volume = volumeIntent().Volume
-	if d.Validate() == nil {
-		t.Error("a directory record with volume parameters validates")
 	}
 }
 

@@ -82,8 +82,7 @@ func TestAHungItemStatRaisesOneEventAcrossManyPasses(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	e := newEnv(t)
-	d, err := e.dirItem(20*time.Millisecond, func() { <-release })
-	mustNil(t, "item", err)
+	d := e.stageItem(20*time.Millisecond, func() { <-release })
 	e.r = e.newReconciler(func(o *Options) { o.Items = []item.Item{d} })
 	in := e.vol("a", pvc1)
 	mustNil(t, "save", e.store.Save(in))
@@ -148,7 +147,7 @@ func TestShutdownRaisesNoEvents(t *testing.T) {
 		t.Fatalf("events during shutdown: %+v", evs)
 	}
 	// Not vacuous: the same volume with a real failure does raise one.
-	e.sim.FailOp(fake.OpBind, e.tdir("a"), mount.ErrBusy)
+	e.sim.FailOp(fake.OpMount, e.tdir("a"), mount.ErrBusy)
 	e.pass()
 	if len(e.events.all()) != 1 {
 		t.Errorf("events = %+v, want the real failure", e.events.all())

@@ -1329,42 +1329,28 @@ func TestExampleVolClassesSetBothSecretRefs(t *testing.T) {
 
 // TestExampleVolClassesSetExt4FsType: kubelet applies a pod's fsGroup only to a
 // PV with an fsType, and the provisioner sets one only from this parameter.
-// A directory has no filesystem to name, so its classes must not set it. The
-// volume classes allow expansion and set no takeoverTimeout (the node refuses
-// it).
 func TestExampleVolClassesSetExt4FsType(t *testing.T) {
 	t.Parallel()
 	r := render(t, "kustomize/examples")
 	for _, name := range r.names("StorageClass") {
 		sc := exampleClass(t, name)
-		fs, has := sc.Parameters["csi.storage.k8s.io/fstype"]
-		if sc.Parameters["kind"] == "volume" {
-			if fs != "ext4" {
-				t.Errorf("%s: fstype = %q, want ext4", name, fs)
-			}
-			if sc.AllowVolumeExpansion == nil || !*sc.AllowVolumeExpansion {
-				t.Errorf("%s: allowVolumeExpansion must be true", name)
-			}
-			if _, set := sc.Parameters["takeoverTimeout"]; set {
-				t.Errorf("%s sets takeoverTimeout", name)
-			}
-			if sc.Parameters["transport.kind"] != "nfs3" {
-				t.Errorf("%s: transport.kind = %q, want nfs3", name, sc.Parameters["transport.kind"])
-			}
-		} else if has {
-			t.Errorf("%s (a directory class) sets fstype %q", name, fs)
+		fs := sc.Parameters["csi.storage.k8s.io/fstype"]
+		if fs != "ext4" {
+			t.Errorf("%s: fstype = %q, want ext4", name, fs)
+		}
+		if sc.AllowVolumeExpansion == nil || !*sc.AllowVolumeExpansion {
+			t.Errorf("%s: allowVolumeExpansion must be true", name)
+		}
+		if _, set := sc.Parameters["takeoverTimeout"]; set {
+			t.Errorf("%s sets takeoverTimeout", name)
+		}
+		if sc.Parameters["transport.kind"] != "nfs3" {
+			t.Errorf("%s: transport.kind = %q, want nfs3", name, sc.Parameters["transport.kind"])
 		}
 	}
 }
 
 var exampleClassNames = []string{"miami-remote-vol-rwo", "miami-remote-vol-rwo-plain"}
-
-// e2eDirClassNames are the internal directory kind's classes (decision 62),
-// which only the e2e overlay carries.
-var e2eDirClassNames = []string{"miami-local-dir-rwo", "miami-remote-dir-rwx"}
-
-// e2eControllerArgs are the arguments the e2e overlay adds to the controller.
-var e2eControllerArgs = []string{"--allow-directory-kind"}
 
 func TestExampleStorageClasses(t *testing.T) {
 	t.Parallel()
@@ -1416,72 +1402,11 @@ func TestExampleStorageClasses(t *testing.T) {
 	}
 }
 
-// TestExampleClassesOfferNoDirectoryKind: the directory kind is internal
-// (decision 62), so no example a deployer copies is of that kind, and the base
-// does not let the controller provision it.
-func TestExampleClassesOfferNoDirectoryKind(t *testing.T) {
-	t.Parallel()
-	for _, name := range render(t, "kustomize/examples").names("StorageClass") {
-		if k := exampleClass(t, name).Parameters["kind"]; k != "volume" {
-			t.Errorf("example class %s is of kind %q, want volume", name, k)
-		}
-	}
-	args := container(t, controller(t, base(t)).Spec.Template.Spec, "miami").Args
-	for _, a := range args {
-		if strings.HasPrefix(a, "--allow-directory-kind") || strings.HasPrefix(a, "-allow-directory-kind") {
-			t.Errorf("the base controller sets %s", a)
-		}
-	}
-}
-
-// TestE2EDirectoryClasses: the e2e overlay's directory classes, which the
-// suite provisions through with the kind allowed.
-func TestE2EDirectoryClasses(t *testing.T) {
-	t.Parallel()
-	o := overlay(t)
-	tests := []struct {
-		name    string
-		binding storagev1.VolumeBindingMode
-		params  map[string]string
-	}{
-		{"miami-local-dir-rwo", storagev1.VolumeBindingWaitForFirstConsumer, map[string]string{
-			"kind": "directory", "transport.kind": "local", "transport.path": "/export/data"}},
-		{"miami-remote-dir-rwx", storagev1.VolumeBindingImmediate, map[string]string{
-			"kind": "directory", "transport.kind": "nfs3", "transport.server": "192.0.2.10",
-			"transport.export": "/export", "subdir": "${pvc.namespace}/${pvc.name}"}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var sc storagev1.StorageClass
-			o.get(t, "StorageClass", tc.name, &sc)
-			if sc.VolumeBindingMode == nil || *sc.VolumeBindingMode != tc.binding {
-				t.Errorf("volumeBindingMode = %v, want %v", sc.VolumeBindingMode, tc.binding)
-			}
-			if !reflect.DeepEqual(sc.Parameters, tc.params) {
-				t.Errorf("parameters = %v, want %v", sc.Parameters, tc.params)
-			}
-			if _, has := sc.Parameters["csi.storage.k8s.io/fstype"]; has {
-				t.Error("a directory class sets fstype")
-			}
-			if _, err := volume.ParseParameters(sc.Parameters); err != nil {
-				t.Errorf("volume.ParseParameters: %v", err)
-			}
-		})
-	}
-}
-
-// TestE2EOverlay: the overlay renders, adds the example StorageClasses and the
-// directory kind's two, turns the kind on in the controller,
-// and otherwise differs from the base only in the driver image and its pull
-// policy, and the node plugin's mount of the host's /export for the example
-// local class, and the node plugin's two cache arguments (e2eNodeArgs).
 func TestE2EOverlay(t *testing.T) {
 	t.Parallel()
 	b, o := base(t), overlay(t)
 
-	want := slices.Sorted(slices.Values(append(slices.Clone(exampleClassNames), e2eDirClassNames...)))
-	if got := o.names("StorageClass"); !reflect.DeepEqual(got, want) {
+	if got, want := o.names("StorageClass"), exampleClassNames; !reflect.DeepEqual(got, want) {
 		t.Errorf("overlay storage classes = %v, want %v", got, want)
 	}
 	norm := func(r rendered) map[string]any {
@@ -1501,17 +1426,13 @@ func TestE2EOverlay(t *testing.T) {
 					if img, _ := cm["image"].(string); strings.HasPrefix(img, driverImage) {
 						delete(cm, "image")
 						delete(cm, "imagePullPolicy")
-						cm["volumeMounts"] = without(cm["volumeMounts"], localExport)
 						if ob.kind == "DaemonSet" {
 							cm["args"] = withoutArgs(cm["args"], e2eNodeArgs...)
-						} else {
-							cm["args"] = withoutArgs(cm["args"], e2eControllerArgs...)
 						}
 					}
 				}
 				if ob.kind == "DaemonSet" {
 					spec := v["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
-					spec["volumes"] = without(spec["volumes"], localExport)
 					dropPluginOff(spec)
 				}
 			}
@@ -1526,12 +1447,6 @@ func TestE2EOverlay(t *testing.T) {
 	for _, want := range e2eNodeArgs {
 		if !slices.Contains(nodeArgs, want) {
 			t.Errorf("the overlay's node args %v lack %s", nodeArgs, want)
-		}
-	}
-	ctlArgs := container(t, controller(t, o).Spec.Template.Spec, "miami").Args
-	for _, want := range e2eControllerArgs {
-		if !slices.Contains(ctlArgs, want) {
-			t.Errorf("the overlay's controller args %v lack %s", ctlArgs, want)
 		}
 	}
 	for role, spec := range allContainers(t, o) {
@@ -1578,23 +1493,6 @@ func withoutArgs(list any, drop ...string) []any {
 	items, _ := list.([]any)
 	for _, it := range items {
 		if s, ok := it.(string); ok && slices.Contains(drop, s) {
-			continue
-		}
-		out = append(out, it)
-	}
-	return out
-}
-
-// localExport is the name of the volume the e2e overlay adds to the node
-// plugin for the example local class.
-const localExport = "local-export"
-
-// without returns the list of volumes or mounts minus the one named name.
-func without(list any, name string) []any {
-	var out []any
-	items, _ := list.([]any)
-	for _, it := range items {
-		if m, ok := it.(map[string]any); ok && m["name"] == name {
 			continue
 		}
 		out = append(out, it)

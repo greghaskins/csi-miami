@@ -56,14 +56,14 @@ func TestGet(t *testing.T) {
 		t.Fatalf("Get = %+v, %v, %v; want the saved record", got, ok, err)
 	}
 
-	got, ok, err = s.Get("directory:absent")
+	got, ok, err = s.Get("volume:absent")
 	if err != nil || ok || !reflect.DeepEqual(got, Intent{}) {
 		t.Fatalf("Get of a missing record = %+v, %v, %v; want zero, false, nil", got, ok, err)
 	}
 
 	// A record that is there but invalid is an error, not "no intent".
-	writeFile(t, filepath.Join(dir, "directory%3Abroken.json"), "{")
-	got, ok, err = s.Get("directory:broken")
+	writeFile(t, filepath.Join(dir, "volume%3Abroken.json"), "{")
+	got, ok, err = s.Get("volume:broken")
 	if err == nil || ok || !reflect.DeepEqual(got, Intent{}) {
 		t.Fatalf("Get of a corrupt record = %+v, %v, %v; want an error", got, ok, err)
 	}
@@ -76,7 +76,7 @@ func TestGetWithMissingDirectoryIsAnError(t *testing.T) {
 	if err := os.Remove(dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := s.Get("directory:x"); err == nil || ok {
+	if _, ok, err := s.Get("volume:x"); err == nil || ok {
 		t.Fatalf("Get = _, %v, %v; want an error, not 'no intent'", ok, err)
 	}
 }
@@ -146,7 +146,7 @@ func TestUpdate(t *testing.T) {
 			t.Fatalf("record changed to %+v", got)
 		}
 		// Aborting a create writes nothing either.
-		err = s.Update("directory:new", func(*Intent) error { return errAbort })
+		err = s.Update("volume:new", func(*Intent) error { return errAbort })
 		if err != errAbort {
 			t.Fatalf("Update = %v", err)
 		}
@@ -175,7 +175,7 @@ func TestUpdate(t *testing.T) {
 	t.Run("a new record must set its volume ID", func(t *testing.T) {
 		t.Parallel()
 		s, dir := openStore(t)
-		err := s.Update("directory:pvc-1", func(*Intent) error { return nil })
+		err := s.Update("volume:pvc-1", func(*Intent) error { return nil })
 		if err == nil {
 			t.Fatal("Update of nothing succeeded")
 		}
@@ -190,13 +190,13 @@ func TestUpdate(t *testing.T) {
 		old := sample("pvc-1")
 		mustSave(t, s, old)
 		err := s.Update(old.VolumeID, func(in *Intent) error {
-			in.VolumeID = "directory:other"
+			in.VolumeID = "volume:other"
 			return nil
 		})
 		if err == nil {
 			t.Fatal("Update changed the volume ID")
 		}
-		if files := names(t, dir); !reflect.DeepEqual(files, []string{"directory%3Apvc-1.json"}) {
+		if files := names(t, dir); !reflect.DeepEqual(files, []string{"volume%3Apvc-1.json"}) {
 			t.Fatalf("files = %v", files)
 		}
 	})
@@ -204,10 +204,10 @@ func TestUpdate(t *testing.T) {
 	t.Run("a corrupt record is an error and is kept; Save repairs it", func(t *testing.T) {
 		t.Parallel()
 		s, dir := openStore(t)
-		p := filepath.Join(dir, "directory%3Apvc-1.json")
+		p := filepath.Join(dir, "volume%3Apvc-1.json")
 		writeFile(t, p, "{")
 		called := false
-		err := s.Update("directory:pvc-1", func(*Intent) error { called = true; return nil })
+		err := s.Update("volume:pvc-1", func(*Intent) error { called = true; return nil })
 		if err == nil || called {
 			t.Fatalf("Update = %v (fn called: %v), want an error before fn", err, called)
 		}
@@ -302,7 +302,7 @@ func TestErrorsNeverContainFieldValues(t *testing.T) {
 
 	// Update with a failing result.
 	mustSave(t, s, sample("pvc-2"))
-	check("Update to an invalid record", s.Update("directory:pvc-2", func(in *Intent) error {
+	check("Update to an invalid record", s.Update("volume:pvc-2", func(in *Intent) error {
 		in.Subdir = sentinel + "/.."
 		return nil
 	}))
@@ -311,18 +311,18 @@ func TestErrorsNeverContainFieldValues(t *testing.T) {
 	valid := sample("pvc-3")
 	valid.Subdir = sentinel
 	mustSave(t, s, valid)
-	good, err := os.ReadFile(filepath.Join(dir, "directory%3Apvc-3.json")) // #nosec G304 -- test file
+	good, err := os.ReadFile(filepath.Join(dir, "volume%3Apvc-3.json")) // #nosec G304 -- test file
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(good)
 	variants := map[string]string{
-		"directory%3Atruncated.json":  text[:len(text)/2],
-		"directory%3Aversion.json":    strings.Replace(text, `"version": 1`, `"version": 2`, 1),
-		"directory%3Awrong-type.json": strings.Replace(text, `"version": 1`, `"version": "`+sentinel+`"`, 1),
-		"directory%3Amismatch.json":   text,
-		"directory%3Astage.json":      strings.Replace(strings.Replace(text, "pvc-3", "stage", 1), `"stagePath": "/`, `"stagePath": "`+sentinel+`/`, 1),
-		"directory%3Atrailing.json":   text + sentinel,
+		"volume%3Atruncated.json":  text[:len(text)/2],
+		"volume%3Aversion.json":    strings.Replace(text, `"version": 1`, `"version": 2`, 1),
+		"volume%3Awrong-type.json": strings.Replace(text, `"version": 1`, `"version": "`+sentinel+`"`, 1),
+		"volume%3Amismatch.json":   text,
+		"volume%3Astage.json":      strings.Replace(strings.Replace(text, "pvc-3", "stage", 1), `"stagePath": "/`, `"stagePath": "`+sentinel+`/`, 1),
+		"volume%3Atrailing.json":   text + sentinel,
 	}
 	for name, content := range variants {
 		writeFile(t, filepath.Join(dir, name), content)
@@ -334,7 +334,7 @@ func TestErrorsNeverContainFieldValues(t *testing.T) {
 	for _, f := range got.Failures {
 		check("Load failure for "+filepath.Base(f.Path), f.Err)
 	}
-	for _, name := range []string{"directory:truncated", "directory:wrong-type"} {
+	for _, name := range []string{"volume:truncated", "volume:wrong-type"} {
 		_, _, err := s.Get(name)
 		check("Get of "+name, err)
 	}

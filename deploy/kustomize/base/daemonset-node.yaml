@@ -24,8 +24,7 @@
 # seccompProfile RuntimeDefault anyway; a runtime ignores the profile for a
 # privileged container, and the API server accepts the combination.
 #
-# The volume kind (ext4 over dm-crypt over an nbd device) needs more of the
-# host than the directory kind. `privileged` already carries CAP_SYS_ADMIN
+# The volume stack (ext4 over dm-crypt over an nbd device) uses CAP_SYS_ADMIN
 # (mount, the nbd netlink family, device-mapper ioctls, FIFREEZE) and a device
 # cgroup that allows every device, so the security context is unchanged; what
 # a container cannot get from a privileged flag alone is the host's /dev as it
@@ -227,10 +226,8 @@ spec:
           hostPath:
             path: /dev
             type: Directory
-        # DirectoryOrCreate so a node without systemd still starts the pod and
-        # serves the directory kind; the volume kind then refuses with the
-        # systemd-socket prerequisite missing, as it does on any node whose
-        # socket is absent.
+        # DirectoryOrCreate lets the plugin start and report the missing
+        # systemd socket on a node without systemd.
         - name: host-run-systemd
           hostPath:
             path: /run/systemd

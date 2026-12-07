@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -19,17 +20,28 @@ import (
 	"github.com/greghaskins/csi-miami/internal/intent"
 	"github.com/greghaskins/csi-miami/internal/mount"
 	"github.com/greghaskins/csi-miami/internal/reconcile"
-	"github.com/greghaskins/csi-miami/internal/transport"
 	"github.com/greghaskins/csi-miami/internal/volume"
 )
 
 const (
-	nodeVol   = "directory:" + nameA
+	nodeVol   = "volume:" + nameA
 	stagePath = "/var/lib/kubelet/plugins/kubernetes.io/csi/d/x/globalmount"
 	podTarget = "/var/lib/kubelet/pods/p1/volumes/kubernetes.io~csi/pv/mount"
 )
 
-var localCtx = volume.Context{Kind: volume.KindDirectory, Transport: transport.Spec{Kind: transport.KindLocal, Path: "/export/data"}, Subdir: "ns"}
+var nodeCtx = volume.Context{
+	Kind: volume.KindVolume, Transport: nfsSpec, Subdir: "ns",
+	Volume: &volume.VolumeParams{
+		Size: 32 << 20, ChunkSize: 4 << 20, CacheSize: 32 << 20,
+		Encryption: true, Cipher: volume.DefaultCipher, KeySize: volume.DefaultKeySize,
+		Generations: volume.GenerationParams{
+			Interval: volume.DefaultGenerationEvery, MaxAge: volume.DefaultGenerationMaxAge,
+			Keep: volume.DefaultGenerationKeep, DirtyWatermark: 16 << 20,
+		},
+	},
+}
+
+type fakeKeys struct{ key, previous []byte }
 
 // fakeRec is a nodeReconciler that records the calls it gets and answers from
 // its fields.
@@ -130,8 +142,8 @@ func stageReq() *csi.NodeStageVolumeRequest {
 	return &csi.NodeStageVolumeRequest{
 		VolumeId:          nodeVol,
 		StagingTargetPath: stagePath,
-		VolumeCapability:  mountCap(csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER),
-		VolumeContext:     localCtx.Encode(),
+		VolumeCapability:  mountCap(csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER),
+		VolumeContext:     nodeCtx.Encode(),
 	}
 }
 
@@ -140,14 +152,14 @@ func publishReq() *csi.NodePublishVolumeRequest {
 		VolumeId:          nodeVol,
 		StagingTargetPath: stagePath,
 		TargetPath:        podTarget,
-		VolumeCapability:  mountCap(csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER),
+		VolumeCapability:  mountCap(csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER),
 	}
 }
 
 func stagedRecord() *intent.Intent {
 	return &intent.Intent{
-		Version: intent.Version, VolumeID: nodeVol, Kind: localCtx.Kind, Transport: localCtx.Transport, Subdir: localCtx.Subdir,
-		StagePath: stagePath, AccessMode: "MULTI_NODE_MULTI_WRITER",
+		Version: intent.Version, VolumeID: nodeVol, Kind: nodeCtx.Kind, Transport: nodeCtx.Transport, Subdir: nodeCtx.Subdir, Volume: nodeCtx.Volume,
+		StagePath: stagePath, AccessMode: "SINGLE_NODE_WRITER",
 		Publishes: []intent.Publish{{TargetPath: podTarget}},
 	}
 }
@@ -199,10 +211,10 @@ func TestNodeStageValidation(t *testing.T) {
 	blockCap := &csi.VolumeCapability{AccessType: &csi.VolumeCapability_Block{Block: &csi.VolumeCapability_BlockVolume{}},
 		AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER}}
 	fsCap := mountCap(csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER)
-	fsCap.GetMount().FsType = "ext4"
-	otherCtx := localCtx.Encode()
+	fsCap.GetMount().FsType = "xfs"
+	otherCtx := nodeCtx.Encode()
 	otherCtx["miami/bogus"] = "x"
-	kindMismatch := localCtx.Encode()
+	kindMismatch := nodeCtx.Encode()
 	delete(kindMismatch, "miami/kind")
 
 	tests := []struct {
@@ -210,7 +222,8 @@ func TestNodeStageValidation(t *testing.T) {
 		mod  func(*csi.NodeStageVolumeRequest)
 	}{
 		{"no volume ID", func(r *csi.NodeStageVolumeRequest) { r.VolumeId = "" }},
-		{"a volume ID that does not parse", func(r *csi.NodeStageVolumeRequest) { r.VolumeId = "directory:not-a-pv" }},
+		{"a volume ID that does not parse", func(r *csi.NodeStageVolumeRequest) { r.VolumeId = "volume:not-a-pv" }},
+		{"legacy directory ID", func(r *csi.NodeStageVolumeRequest) { r.VolumeId = "directory:" + nameA }},
 		{"no staging path", func(r *csi.NodeStageVolumeRequest) { r.StagingTargetPath = "" }},
 		{"a relative staging path", func(r *csi.NodeStageVolumeRequest) { r.StagingTargetPath = "stage" }},
 		{"an unclean staging path", func(r *csi.NodeStageVolumeRequest) { r.StagingTargetPath = stagePath + "/../x" }},
@@ -250,11 +263,10 @@ func TestNodeStageBuildsTheIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := intent.Intent{
-		Version: intent.Version, VolumeID: nodeVol, Kind: volume.KindDirectory, Transport: localCtx.Transport, Subdir: "ns",
-		StagePath: stagePath, AccessMode: "MULTI_NODE_MULTI_WRITER", MountFlags: []string{"noatime"},
-		EnsureItem: true, // the first stage of a local volume
+		Version: intent.Version, VolumeID: nodeVol, Kind: nodeCtx.Kind, Transport: nodeCtx.Transport, Subdir: nodeCtx.Subdir, Volume: nodeCtx.Volume,
+		StagePath: stagePath, AccessMode: "SINGLE_NODE_WRITER", MountFlags: []string{"noatime"},
 	}
-	if len(rec.staged) != 1 || fmt.Sprint(rec.staged[0]) != fmt.Sprint(want) {
+	if len(rec.staged) != 1 || !reflect.DeepEqual(rec.staged[0], want) {
 		t.Errorf("staged %+v, want %+v", rec.staged, want)
 	}
 }
@@ -285,7 +297,9 @@ func TestNodeStageRepeats(t *testing.T) {
 		t.Parallel()
 		rec := &fakeRec{record: stagedRecord()}
 		req := stageReq()
-		req.VolumeContext = volume.Context{Kind: volume.KindDirectory, Transport: transport.Spec{Kind: transport.KindLocal, Path: "/export/other"}}.Encode()
+		vc := nodeCtx
+		vc.Transport.Export = "/export/other"
+		req.VolumeContext = vc.Encode()
 		_, err := newTestNode(t, rec, nil).NodeStageVolume(context.Background(), req)
 		if codeOf(err) != codes.AlreadyExists || len(rec.staged) != 0 {
 			t.Errorf("code = %v, staged %d", codeOf(err), len(rec.staged))
@@ -295,7 +309,7 @@ func TestNodeStageRepeats(t *testing.T) {
 		t.Parallel()
 		rec := &fakeRec{}
 		req := stageReq()
-		vc := localCtx
+		vc := nodeCtx
 		vc.Mode = "2775"
 		req.VolumeContext = vc.Encode()
 		if _, err := newTestNode(t, rec, nil).NodeStageVolume(context.Background(), req); err != nil {
@@ -309,7 +323,7 @@ func TestNodeStageRepeats(t *testing.T) {
 		t.Parallel()
 		rec := &fakeRec{record: stagedRecord()}
 		req := stageReq()
-		vc := localCtx
+		vc := nodeCtx
 		vc.Mode = "0777"
 		req.VolumeContext = vc.Encode()
 		_, err := newTestNode(t, rec, nil).NodeStageVolume(context.Background(), req)
@@ -665,39 +679,3 @@ func TestNodeBackendGetReadsTheStore(t *testing.T) {
 		t.Fatalf("Get = %+v, %v, %v", got, ok, err)
 	}
 }
-
-// The permission to create a local volume's directory is given at the first
-// stage and only then: a retried stage keeps what the record has, a record
-// without it stays without, and nfs3 never has it.
-func TestNodeStageEnsureItem(t *testing.T) {
-	t.Parallel()
-	nfsReq := stageReq()
-	nfsReq.VolumeContext = volume.Context{Kind: volume.KindDirectory, Transport: nfsSpec}.Encode()
-	withFlag := func(v bool) *intent.Intent { r := stagedRecord(); r.EnsureItem = v; return r }
-	tests := []struct {
-		name   string
-		req    *csi.NodeStageVolumeRequest
-		record *intent.Intent
-		want   bool
-	}{
-		{"first stage of a local volume", stageReq(), nil, true},
-		{"first stage of an nfs3 volume", nfsReq, nil, false},
-		{"a retry before the first converge keeps it", stageReq(), withFlag(true), true},
-		{"a repeat after the first converge does not give it back", stageReq(), withFlag(false), false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			rec := &fakeRec{record: tt.record}
-			if _, err := newTestNode(t, rec, nil).NodeStageVolume(context.Background(), tt.req); err != nil {
-				t.Fatal(err)
-			}
-			if len(rec.staged) != 1 || rec.staged[0].EnsureItem != tt.want {
-				t.Errorf("staged %+v, want EnsureItem %v", rec.staged, tt.want)
-			}
-		})
-	}
-}
-
-// fakeKeys is a copy of the keys a request carried.
-type fakeKeys struct{ key, previous []byte }

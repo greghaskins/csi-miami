@@ -41,8 +41,8 @@ func TestGetPV(t *testing.T) {
 			"persistentVolumeReclaimPolicy": "Delete",
 			"capacity":                      map[string]any{"storage": "1Gi"},
 			"csi": map[string]any{
-				"driver": "d.example.com", "volumeHandle": "directory:pvc-1",
-				"volumeAttributes": map[string]any{"miami/kind": "directory", "x": "y"},
+				"driver": "d.example.com", "volumeHandle": "volume:pvc-1",
+				"volumeAttributes": map[string]any{"miami/kind": "volume", "x": "y"},
 			},
 		},
 	}
@@ -129,8 +129,8 @@ func TestGetPV(t *testing.T) {
 
 	got, err := c.GetPV(ctx, "pvc-1")
 	want := &PV{
-		Name: "pvc-1", Driver: "d.example.com", VolumeHandle: "directory:pvc-1", ReclaimPolicy: "Delete",
-		VolumeAttributes: map[string]string{"miami/kind": "directory", "x": "y"},
+		Name: "pvc-1", Driver: "d.example.com", VolumeHandle: "volume:pvc-1", ReclaimPolicy: "Delete",
+		VolumeAttributes: map[string]string{"miami/kind": "volume", "x": "y"},
 		Annotations:      map[string]string{"a": "b"}, CapacityBytes: 1 << 30,
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {

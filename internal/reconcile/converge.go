@@ -17,7 +17,6 @@ import (
 	"github.com/greghaskins/csi-miami/internal/mount"
 	"github.com/greghaskins/csi-miami/internal/observe"
 	"github.com/greghaskins/csi-miami/internal/transport"
-	"github.com/greghaskins/csi-miami/internal/volume"
 )
 
 // teardown is the unstage half of a pass: for each volume with an unstage
@@ -120,19 +119,12 @@ func (p *pass) deleteRecord(in intent.Intent) error {
 // lazy detach would leave a pod writing into a mount nobody tracks. Each is
 // also once, and only if the table shows the mount to be a bind of what the
 // intent says it should be (item.UnmountIf): a publish target must be a bind
-// of the volume's directory in its transport (publishOwnership). Anything
-// else is ErrPublishConflict, left in place and reported, so an Unstage can
-// never unmount a mount the driver did not make; the price is that it fails
-// until a person clears the conflict. A directory item has no mount at the
-// stage path to take down, and a mount found there is ErrStageConflict, left
-// in place too. The first publish that fails ends the teardown with that one
-// error, so what reaches the caller has one meaning; the item is only torn
-// down when every publish is gone. The transport stays mounted.
+// of the volume's stage mount (publishOwnership). A foreign mount raises
+// ErrPublishConflict and stays in place. The first failed publish ends the
+// teardown. The item is torn down once all publishes are gone.
 func (p *pass) teardownVolume(in intent.Intent) error {
 	r := p.r
 	if tdir := r.transportDirOf(in); tdir != "" {
-		// Judging a bind of the volume, a publish or an old stage, needs the
-		// transport in the table (see unmountCandidate).
 		t, err := r.observe(p.ctx)
 		if err != nil {
 			return err
@@ -140,14 +132,12 @@ func (p *pass) teardownVolume(in intent.Intent) error {
 		// A volume of the volume kind needs its transport for the final
 		// generation and the holder file whether or not a stage is mounted: a
 		// retry after a reboot must not look for them in an empty mountpoint.
-		if _, staged := t.At(in.StagePath); staged || len(in.Publishes) > 0 || in.Kind == volume.KindVolume {
-			if err := transportMounted(t, tdir); err != nil {
-				return err
-			}
+		if err := transportMounted(t, tdir); err != nil {
+			return err
 		}
 	}
 	for _, pub := range in.Publishes {
-		owned, what := r.publishOwnership(r.itemDirOf(in), false)
+		owned, what := publishOwnership(r.itemDirOf(in))
 		err := item.UnmountIf(p.ctx, r.m, pub.TargetPath, owned, what, ErrPublishConflict)
 		if err != nil {
 			// The first failure ends it: the stage is not unmounted while a
@@ -371,27 +361,7 @@ func (p *pass) convergeStage(in intent.Intent) error {
 		p.noteHung(dir, err)
 		return p.fail("item", err)
 	}
-	if in.EnsureItem {
-		p.clearEnsureItem(in.VolumeID)
-	}
 	return nil
-}
-
-// clearEnsureItem records that the item has converged once, so that a pass
-// that later finds its directory missing reports it and does not create it. A
-// crash before this keeps the permission; a failure to write it is logged and
-// leaves the permission in place for the next pass to clear.
-func (p *pass) clearEnsureItem(volumeID string) {
-	err := p.r.store.Update(volumeID, func(rec *intent.Intent) error {
-		if !rec.EnsureItem {
-			return errNoChange
-		}
-		rec.EnsureItem = false
-		return nil
-	})
-	if err != nil && !errors.Is(err, errNoChange) {
-		p.r.log.Warn("could not clear the permission to create the item directory", "volume", volumeID, "error", err)
-	}
 }
 
 // errNoChange aborts a store Update that has nothing to write.
@@ -740,16 +710,9 @@ func (r *Reconciler) transportFor(spec transport.Spec) (transport.Transport, err
 	return tr, nil
 }
 
-// publish makes one publish target a bind of the item's publish source (for a
-// directory, the volume's directory in its transport) with the requested
-// read-only flag, from the table obs. A visible mount that is a bind of the
-// source (observe.Table.IsBindOf, which compares the NFS way, so that it holds
-// on nfs3) is adopted without a mount call when its flag
-// already matches, and has the flag set with a remount (Mounter.Bind) when it
-// does not; anything else visible at the target, or hidden under a parent's
-// mount, is ErrPublishConflict and is left alone. When nothing is mounted
-// there the leaf directory is created if it is missing, but only if its
-// parent exists, and the stage path is bound on it.
+// publish adopts or creates a bind of the stage filesystem with the requested
+// read-only flag. Foreign or hidden mounts are a conflict. A missing target
+// is created only when its parent exists.
 func (p *pass) publish(in intent.Intent, pub intent.Publish, obs observe.Table) error {
 	r := p.r
 	target := pub.TargetPath
@@ -788,8 +751,7 @@ func (p *pass) publish(in intent.Intent, pub intent.Publish, obs observe.Table) 
 			return fmt.Errorf("volume %s, publish %q: %w", in.VolumeID, target, err)
 		}
 	}
-	// Bound beneath the item's root (the transport's mount point for a
-	// directory, the stage mount for a volume), by descriptor: see Mounter.Bind.
+	// Resolve the bind source beneath the stage mount by descriptor.
 	root, err := it.PublishRoot(in)
 	if err != nil {
 		return fmt.Errorf("volume %s, publish %q: %w", in.VolumeID, target, err)

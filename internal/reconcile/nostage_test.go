@@ -9,10 +9,8 @@ import (
 	"github.com/greghaskins/csi-miami/internal/mount/fake"
 )
 
-// A directory volume has no mount at its stage path. Whatever is mounted
-// there that is not a bind of the volume's own directory is the volume's
-// ErrStageConflict from Stage and from Unstage, and is never unmounted.
-func TestAnythingAtTheStagePathIsAConflictAndIsNeverUnmounted(t *testing.T) {
+// Stage and Unstage leave a foreign filesystem at the stage path untouched.
+func TestForeignMountAtTheStagePathIsAConflictAndIsNeverUnmounted(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name  string
@@ -77,20 +75,20 @@ func TestTwoVolumesOfOneTransportPublishAndUnstageIndependently(t *testing.T) {
 	ta := e.stageAndPublish(a, "pod1", false)
 	tb := e.stageAndPublish(b, "pod2", true)
 
-	if !e.isBind(ta, e.itemDir("a", pvc1)) || !e.isBind(tb, e.itemDir("a", pvc2)) {
+	if !e.isBind(ta, a.StagePath) || !e.isBind(tb, e.stage(pvc2)) {
 		t.Fatalf("publishes are not binds of their own directories: %+v", e.sim.table())
 	}
-	if e.isBind(ta, e.itemDir("a", pvc2)) {
+	if e.isBind(ta, e.stage(pvc2)) {
 		t.Error("a publish is a bind of another volume's directory")
 	}
-	e.noStageMount(a)
-	e.noStageMount(b)
+	e.stageMounted(a)
+	e.stageMounted(b)
 
 	mustNil(t, "Unstage a", e.r.Unstage(bg, a.VolumeID))
 	if _, ok := e.visible(ta); ok {
 		t.Error("a's publish is still mounted")
 	}
-	if m, ok := e.visible(tb); !ok || !m.ReadOnly() || !e.isBind(tb, e.itemDir("a", pvc2)) {
+	if m, ok := e.visible(tb); !ok || !m.ReadOnly() || !e.isBind(tb, e.stage(pvc2)) {
 		t.Errorf("b's publish was disturbed: %+v, %v", m, ok)
 	}
 	if _, ok := e.visible(e.tdir("a")); !ok {
@@ -111,10 +109,8 @@ func TestTwoVolumesOfOneTransportPublishAndUnstageIndependently(t *testing.T) {
 	}
 }
 
-// With every publish gone an Unstage has nothing to unmount: the transport
-// stays mounted and the stage path stays empty, which is what lets kubelet
-// find no reference to the stage and call the Unstage at all.
-func TestUnstageWithNoPublishesUnmountsNothing(t *testing.T) {
+// An Unstage after the final unpublish releases the stage mount.
+func TestUnstageWithNoPublishesUnmountsTheStage(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.start()
@@ -123,76 +119,15 @@ func TestUnstageWithNoPublishesUnmountsNothing(t *testing.T) {
 	e.sim.Reset()
 
 	mustNil(t, "Unstage", e.r.Unstage(bg, in.VolumeID))
-	if got := e.sim.mutating(); len(got) != 0 {
-		t.Errorf("calls = %+v, want none", got)
+	if got := e.sim.mutating(); len(got) != 1 || got[0].Op != fake.OpUnmount || got[0].Target != in.StagePath {
+		t.Errorf("calls = %+v, want only the stage unmount", got)
 	}
 	e.noStageMount(in)
-	if !e.isBind(e.tdir("a"), e.host("a")) {
+	if !e.transportMounted("a") {
 		t.Error("the transport is not mounted")
 	}
 	if _, ok := e.intentOf(in.VolumeID); ok {
 		t.Error("the record is still there")
-	}
-}
-
-// A node upgraded in place still has the stage bind (and publish binds of it)
-// that the previous build made. The first pass recognises the stage bind as
-// the driver's own and unmounts it, the publish is adopted because it is a bind
-// of the item directory, and the Unstage then succeeds.
-func TestAStageBindFromAnEarlierBuildIsRemovedAndThePublishAdopted(t *testing.T) {
-	t.Parallel()
-	for _, deleted := range []bool{false, true} {
-		name := "the directory present"
-		if deleted {
-			name = "the directory removed"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			e := newEnv(t)
-			e.start()
-			in := e.vol("a", pvc1)
-			target := e.stageAndPublish(in, "pod1", false)
-			e.sim.Reset()
-
-			// What the previous build left: the item directory bound at the
-			// stage path, and the publish a bind of that.
-			mustNil(t, "old stage", e.sim.Bind(bg, "", e.srcOf(in), in.StagePath, false))
-			mustNil(t, "drop publish", e.sim.Unmount(bg, target, 0, mount.AnyID))
-			mustNil(t, "old publish", e.sim.Bind(bg, "", in.StagePath, target, false))
-			if deleted {
-				e.sim.markDeleted(in.StagePath, target)
-			}
-			e.sim.Reset()
-
-			e.freshPass(e.r.nudge)
-			e.noStageMount(in)
-			if _, ok := e.visible(target); !ok {
-				t.Fatal("the publish was lost")
-			}
-			if !deleted && !e.isBind(target, e.srcOf(in)) {
-				t.Error("the old publish is not a bind of the item directory")
-			}
-			var unmounts []string
-			for _, c := range e.sim.mutating() {
-				if c.Op == fake.OpUnmount {
-					unmounts = append(unmounts, c.Target)
-				}
-			}
-			if len(unmounts) != 1 || unmounts[0] != in.StagePath {
-				t.Errorf("unmounts = %v, want only the old stage bind", unmounts)
-			}
-			for _, c := range e.sim.mutating() {
-				if c.Op == fake.OpBind && c.Target == target {
-					t.Errorf("the adopted publish was bound again: %+v", c)
-				}
-			}
-
-			mustNil(t, "Unstage", e.r.Unstage(bg, in.VolumeID))
-			if _, ok := e.visible(target); ok {
-				t.Error("the publish is still mounted")
-			}
-			e.noStageMount(in)
-		})
 	}
 }
 
@@ -243,7 +178,7 @@ func TestUnpublishWithTheTransportGoneIsUnavailableAndIsRetried(t *testing.T) {
 	in := e.vol("a", pvc1)
 	target := e.stageAndPublish(in, "pod1", false)
 	e.sim.remove(e.tdir("a"))
-	e.sim.FailOp(fake.OpBind, e.tdir("a"), mount.ErrBusy) // the pass cannot mount it again
+	e.sim.FailOp(fake.OpMount, e.tdir("a"), mount.ErrBusy) // the pass cannot mount it again
 
 	err := e.r.Unpublish(bg, in.VolumeID, target)
 	if !errors.Is(err, ErrTransportUnavailable) || errors.Is(err, ErrPublishConflict) {
@@ -252,7 +187,7 @@ func TestUnpublishWithTheTransportGoneIsUnavailableAndIsRetried(t *testing.T) {
 	if _, ok := e.visible(target); !ok {
 		t.Error("the publish was unmounted")
 	}
-	e.sim.FailOp(fake.OpBind, e.tdir("a"), nil)
+	e.sim.FailOp(fake.OpMount, e.tdir("a"), nil)
 	mustNil(t, "Unpublish again", e.r.Unpublish(bg, in.VolumeID, target))
 	if _, ok := e.visible(target); ok {
 		t.Error("the publish is still mounted after the transport came back")

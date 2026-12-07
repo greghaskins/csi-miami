@@ -39,14 +39,11 @@ func publishPath(pod types.UID, pv string) string {
 // mountIDs are the kernel's mount IDs of one volume's mounts on a node.
 type mountIDs struct {
 	Transport int
+	Stage     int
 	Publish   int
 }
 
-// volumeMounts finds a volume's transport mount and the publish bind for one
-// pod, each exactly once, and checks that nothing at all is mounted at the
-// volume's stage path (a directory item makes no stage mount, decision 25).
-// The stage path comes from the node's intent record. It returns an error that says which mount is missing or
-// duplicated and lists what the table has near it.
+// volumeMounts identifies the transport, stage and publish mounts.
 func volumeMounts(ctx context.Context, node string, vol volumeInfo, pod types.UID) (mountIDs, error) {
 	table, err := nodeMounts(ctx, node)
 	if err != nil {
@@ -77,6 +74,7 @@ func volumeMounts(ctx context.Context, node string, vol volumeInfo, pod types.UI
 		id   *int
 	}{
 		{"transport mount", transportDir, &ids.Transport},
+		{"stage mount", in.StagePath, &ids.Stage},
 		{"publish bind", want, &ids.Publish},
 	} {
 		got := table.at(c.path)
@@ -84,9 +82,6 @@ func volumeMounts(ctx context.Context, node string, vol volumeInfo, pod types.UI
 			return mountIDs{}, fmt.Errorf("%s of %s on %s: %d mounts at %s, want exactly 1", c.what, vol.PV, node, len(got), c.path)
 		}
 		*c.id = got[0].ID
-	}
-	if got := table.at(in.StagePath); len(got) != 0 {
-		return mountIDs{}, fmt.Errorf("%d mounts at the stage path %s of %s on %s, want none: a directory item makes no stage mount", len(got), in.StagePath, vol.PV, node)
 	}
 	return ids, nil
 }
@@ -96,7 +91,7 @@ func volumeMounts(ctx context.Context, node string, vol volumeInfo, pod types.UI
 func (e *env) mustVolumeMounts(t *testing.T, node string, vol volumeInfo, pod types.UID) mountIDs {
 	t.Helper()
 	var ids mountIDs
-	e.waitFor(t, fmt.Sprintf("the transport and publish mounts of %s on %s, each exactly once, and nothing at the stage path", vol.PV, node), func(ctx context.Context) (string, bool, error) {
+	e.waitFor(t, fmt.Sprintf("the transport, stage and publish mounts of %s on %s, each exactly once", vol.PV, node), func(ctx context.Context) (string, bool, error) {
 		var err error
 		ids, err = volumeMounts(ctx, node, vol, pod)
 		if err != nil {
@@ -115,7 +110,7 @@ type liveVolume struct {
 
 // noLeakedMounts checks the node's mount table against the volumes pods on it
 // use: under the kubelet's CSI staging directory and the pods' CSI volume
-// directories there are no stage mounts and exactly the publish mounts of
+// directories there are exactly the stage and publish mounts of
 // those volumes, each once, and under the transports root exactly one mount at each
 // transport directory, with the live volumes' transports among them. (An idle
 // transport stays mounted by design: the idle TTL is off by default.)
@@ -126,6 +121,11 @@ func noLeakedMounts(ctx context.Context, node string, live []liveVolume) error {
 	}
 	allowed := map[string]bool{}
 	for _, l := range live {
+		in, err := readIntent(ctx, node, l.Vol.ID)
+		if err != nil {
+			return err
+		}
+		allowed[in.StagePath] = true
 		allowed[publishPath(l.Pod, l.Vol.PV)] = true
 	}
 	var problems []string
@@ -137,13 +137,18 @@ func noLeakedMounts(ctx context.Context, node string, live []liveVolume) error {
 			strings.HasPrefix(mp, filepath.Join(kubeletDir, "pods")+"/") && strings.Contains(mp, "/volumes/kubernetes.io~csi/"):
 			seen[mp]++
 			if !allowed[mp] {
-				problems = append(problems, fmt.Sprintf("%s (mount %d) belongs to no volume a pod on %s uses (a directory item has no stage mount at all)", mp, m.ID, node))
+				problems = append(problems, fmt.Sprintf("%s (mount %d) belongs to no volume a pod on %s uses", mp, m.ID, node))
 			}
 		case strings.HasPrefix(mp, transportsRoot+"/"):
 			seen[mp]++
 			if filepath.Dir(mp) != filepath.Join(transportsRoot, "transports") {
 				problems = append(problems, fmt.Sprintf("%s (mount %d) is not a transport directory", mp, m.ID))
 			}
+		}
+	}
+	for mp := range allowed {
+		if seen[mp] == 0 {
+			problems = append(problems, fmt.Sprintf("missing mount at %s", mp))
 		}
 	}
 	for mp, n := range seen {

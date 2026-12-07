@@ -23,8 +23,7 @@ import (
 // file is opened once, for append, as descriptor 3, and every second the next
 // number is written to that descriptor and fsynced (dd with conv=fsync writes
 // to its standard output, which is descriptor 3, and fsyncs it), so that an
-// error the kernel keeps for an open file on a soft mount surfaces here and not
-// only at close. Each attempt prints one line: "held write N ok", or
+// a writeback error on the volume surfaces during the test. Each attempt prints one line: "held write N ok", or
 // "held write N failed: <what dd said>".
 const holder = `if echo x | dd bs=2 conv=fsync of=/tmp/dd.probe 2>/dev/null; then echo "holder: dd fsync available"; else echo "holder: dd fsync NOT available"; fi
 exec 3>>/data/held.log
@@ -175,7 +174,7 @@ func (e *env) transportHealthOf(ctx context.Context, plugin string, vol volumeIn
 		return transportHealth{}, err
 	}
 	h := transportHealth{Conditions: map[string]float64{}}
-	h.Up, h.UpPresent = ms.value(metrics.NameTransportUp, map[string]string{"kind": e.Transport, "id": vol.Context.Transport.ID()})
+	h.Up, h.UpPresent = ms.value(metrics.NameTransportUp, map[string]string{"kind": transportNFS3, "id": vol.Context.Transport.ID()})
 	for _, c := range reconcile.Conditions {
 		v, ok := ms.value(metrics.NameVolumeCondition, map[string]string{"condition": c})
 		if !ok {
@@ -198,36 +197,10 @@ func (e *env) pvEvents(ctx context.Context, pv, reason string) ([]corev1.Event, 
 	return evs.Items, nil
 }
 
-// The NFS server restarts while a pod writes to a volume on it: a restart of
-// the server is the worst outage a share has, and the driver's part in it is to
-// report it and to do nothing else.
-//
-// The server container is stopped and, once the node plugin has said so, started
-// again; its export is a docker volume, so the files persist, and its address
-// must not change. During the outage the transport is never unmounted (the same
-// mount IDs before, during and after), miami_transport_up for it is 0 and the
-// volume's condition is transport-unavailable, with a TransportUnavailable event
-// on the PersistentVolume; afterwards both recover and the pod's writes resume
-// with no gap in the numbers it wrote. A second pod holds a file open across the
-// restart; what the kernel did with that file on a soft mount is read from its
-// log and reported, and the one thing asserted of it is what must hold either
-// way (checkHeld).
-//
-// The outage is as long as the plugin needs to notice it: a pod started during
-// it wakes the plugin's loop, whose probe of the dead server takes its 10 second
-// deadline. That is well under the soft mount's major timeout (timeo 10s times
-// retrans 17 plus 1, 180 seconds), so the writer's blocked writes complete
-// and do not fail. (A first version waited for the loop's 30 second timer, held
-// the server down for about 40 seconds, and a write in flight then failed with
-// ETIMEDOUT and its data was dropped, in both architectures. That was when the
-// major timeout was 40 seconds, retrans 3; the outage here stays short anyway,
-// so the test does not depend on which value the profile has.)
+// An NFS server restart is reported on the affected volume. Its mounted ext4
+// filesystem and the holder's open descriptor survive recovery.
 func TestNFSServerRestart(t *testing.T) {
 	e := loadEnv(t)
-	runVariant(t, e, transportNFS3, func(t *testing.T) { nfsServerRestart(t, e) })
-}
-
-func nfsServerRestart(t *testing.T, e *env) {
 	node := e.workers(t)[0]
 	n := e.newNamespace(t)
 
@@ -236,7 +209,7 @@ func nfsServerRestart(t *testing.T, e *env) {
 	n.createPod(t, podSpec{Name: "holder", Claim: "data", Node: node, Run: holder})
 	writer := n.waitPodReady(t, "writer", "")
 	n.waitPodReady(t, "holder", "")
-	vol := n.volumeOf(t, "data")
+	vol := n.volumeVol(t, "data")
 	mountsBefore := e.mustVolumeMounts(t, node, vol, writer.UID)
 
 	ctx, cancel := e.withDeadline()
@@ -316,15 +289,8 @@ func nfsServerRestart(t *testing.T, e *env) {
 	}
 	t.Logf("the NFS server at %s is stopped; the writer had written %d lines", address, wroteBefore)
 
-	// The node plugin's pass runs every 30 seconds, and a pass that probes the
-	// dead server takes its 10 second deadline: waiting for the timer would hold
-	// the server down for about as long as the soft mount once took to give up
-	// (40 seconds, retrans 3; the major timeout is now timeo 10s times retrans 17
-	// plus 1, 180 seconds), and a write in flight then could fail with
-	// ETIMEDOUT. A request wakes the loop at once, so a pod that starts during
-	// the outage is the cheap way to have the plugin look now: its
-	// NodePublishVolume cannot complete while the server is down, is recorded,
-	// and is bound by a pass after the server is back.
+	// A publish request wakes reconciliation so the plugin probes the transport
+	// during the outage. The existing pods keep their staged filesystem.
 	n.createPod(t, podSpec{Name: "late", Claim: "data", Node: node, Run: stay("echo late > /data/late")})
 
 	// The node plugin notices: the transport is down and the volume says why.
@@ -341,8 +307,6 @@ func nfsServerRestart(t *testing.T, e *env) {
 		t.Fatal(err)
 	}
 	t.Logf("%s after the server stopped, the node plugin reports: %s", noticed, h)
-	ctx, cancel = e.withDeadline()
-	cancel()
 
 	// The mounts are exactly the ones from before: nothing was unmounted.
 	e.waitFor(t, "the transport and publish mounts to be the same mounts (same mount IDs) during the outage", func(ctx context.Context) (string, bool, error) {
@@ -417,7 +381,8 @@ func nfsServerRestart(t *testing.T, e *env) {
 		t.Errorf("PV %s has %d MountFailed events; an outage of the transport is TransportUnavailable: %v", vol.PV, len(failed), failed[0].Message)
 	}
 
-	// The same mounts, after as before: the transport was never unmounted.
+	// The pending pod can mount the volume, and the original mounts keep their IDs.
+	n.waitPodReady(t, "late", "")
 	after := e.mustVolumeMounts(t, node, vol, writer.UID)
 	if after != mountsBefore {
 		t.Errorf("mounts changed across the server restart: before %+v, after %+v", mountsBefore, after)
@@ -458,7 +423,7 @@ func nfsServerRestart(t *testing.T, e *env) {
 		t.Errorf("the file held open across the restart: %v", err)
 	}
 	s := summarizeHeld(writes, recoveredAt)
-	t.Logf("open file across the restart (kernel %s, softerr mount): %d attempts ok and %d failed up to attempt %d (when the node plugin reported the server back), then %d ok and %d failed; first failure %s",
+	t.Logf("open file across the restart (kernel %s, ext4 on NBD): %d attempts ok and %d failed up to attempt %d (when the node plugin reported the server back), then %d ok and %d failed; first failure %s",
 		kernel, s.OKBefore, s.FailedBefore, recoveredAt, s.OKAfter, s.FailedAfter, describeHeldFailure(s.FirstFailure))
 	t.Logf("open file: %d attempts were told ok (every one of them is in the held file, which has %d lines when it was read), %d failed", s.OKBefore+s.OKAfter, len(strings.Fields(file)), s.FailedBefore+s.FailedAfter)
 }

@@ -3,15 +3,12 @@
 CI runs four NFSv3 shards on each of amd64 and arm64. Each shard gets its own
 kind cluster, NFS server and runner kernel. Keep tests within a shard serial
 because some cases reboot workers, stop NFS or replace the driver deployment.
-The local transport runs as one suite on amd64.
 
 When adding or renaming a case in `test/e2e`, update the [kind harness](../../hack/e2e-kind.sh).
 
-1. Register each required top-level test. For a test with transport subtests,
-   add its name to `expected` for each transport it covers. For an NFS-only
-   volume or cache criterion, add it to `volume_tests`. If a particular
-   subtest must pass even when its parent passes, add its full
-   `TestName/subtest` path to `required` for the applicable transport.
+1. Register each required top-level test in `expected`. If a particular subtest
+   must pass even when its parent passes, add its full `TestName/subtest` path
+   to `required`.
 2. Check where `test_shard` assigns the test. It matches the top-level name
    and keeps all subtests together. It assigns takeover and reschedule to
    `handoff` and selected failure and restart cases to `outage`. Remaining

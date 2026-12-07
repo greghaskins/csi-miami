@@ -23,9 +23,6 @@ type wireIntent struct {
 	Publishes  []Publish `json:"publishes,omitempty"`
 	MountFlags []string  `json:"mountFlags,omitempty"`
 	AccessMode string    `json:"accessMode"`
-	// EnsureItem is informational for a version 1 reader, which ignores it
-	// (and then never creates a directory); a record without it reads false.
-	EnsureItem bool `json:"ensureItem,omitempty"`
 	// Unstaging is informational for a version 1 reader, which ignores it; a
 	// record without it reads false.
 	Unstaging bool `json:"unstaging,omitempty"`
@@ -101,7 +98,6 @@ func toWire(in Intent) wireIntent {
 		Publishes:      in.Publishes,
 		MountFlags:     in.MountFlags,
 		AccessMode:     in.AccessMode,
-		EnsureItem:     in.EnsureItem,
 		Unstaging:      in.Unstaging,
 		UnstagingSince: since,
 		Generation:     in.Generation,
@@ -139,7 +135,6 @@ func fromWire(w wireIntent) Intent {
 		Publishes:      w.Publishes,
 		MountFlags:     w.MountFlags,
 		AccessMode:     w.AccessMode,
-		EnsureItem:     w.EnsureItem,
 		Unstaging:      w.Unstaging,
 		UnstagingSince: unixNano(w.UnstagingSince),
 		Generation:     w.Generation,

@@ -132,7 +132,7 @@ func DialBlockd(ctx context.Context, socket string) (Control, error) {
 // Config is what an Item needs from its environment. Everything but the
 // optional fields is required.
 type Config struct {
-	// Root is the transports root, as for the directory item. Absolute and
+	// Root is the transports root. Absolute and
 	// cleaned.
 	Root string
 	// BinDir holds the per-build copies of the driver binary the units

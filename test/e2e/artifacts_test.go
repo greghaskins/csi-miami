@@ -133,7 +133,7 @@ func (e *env) dump(t *testing.T, ns string) {
 	// What the volume kind leaves on a node and on the runner: the nbd
 	// devices and their nodes in /dev, the block server units and their
 	// journal, and the kernel log (shared by the nodes and the runner).
-	if nodesErr == nil && e.Transport == transportNFS3 {
+	if nodesErr == nil {
 		var diag bytes.Buffer
 		for _, nd := range nodes.Items {
 			fmt.Fprintf(&diag, "==== node %s\n", nd.Name)

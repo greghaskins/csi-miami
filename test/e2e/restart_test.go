@@ -78,27 +78,17 @@ func (e *env) waitPluginBack(t *testing.T, node string, oldUID types.UID, oldCon
 	return out
 }
 
-// Exit criterion 4: restarting the node plugin pod while a pod writes to a
-// volume changes nothing. The writes keep landing, the transport mount and the
-// publish bind are the same mounts (same mount IDs) before and after, nothing is
-// mounted at the stage path (a directory item makes no stage mount, decision
-// 25), the plugin comes back Ready, and a new claim and pod on that node stage
-// and publish, and unstage cleanly when the pod goes.
+// A plugin restart preserves the mount IDs of a running volume and allows a
+// fresh volume to be staged and unstaged.
 func TestNodePluginRestartChangesNothing(t *testing.T) {
 	e := loadEnv(t)
-	for _, variant := range []string{transportLocal, transportNFS3} {
-		runVariant(t, e, variant, func(t *testing.T) { nodePluginRestart(t, e) })
-	}
-}
-
-func nodePluginRestart(t *testing.T, e *env) {
 	node := e.workers(t)[0]
 	n := e.newNamespace(t)
 
 	n.createPVC(t, "live")
 	n.createPod(t, podSpec{Name: "writer", Claim: "live", Node: node, Run: loop})
 	writer := n.waitPodReady(t, "writer", "")
-	vol := n.volumeOf(t, "live")
+	vol := n.volumeVol(t, "live")
 	before := e.mustVolumeMounts(t, node, vol, writer.UID)
 	log := n.waitLog(t, "writer", "three writes", func(l string) bool { return lastWrote(l) >= 3 })
 	wroteBefore := lastWrote(log)
@@ -136,7 +126,7 @@ func nodePluginRestart(t *testing.T, e *env) {
 	n.createPVC(t, "fresh")
 	n.createPod(t, podSpec{Name: "fresh", Claim: "fresh", Node: node, Run: stay("echo fresh > /data/f")})
 	fresh := n.waitPodReady(t, "fresh", "")
-	freshVol := n.volumeOf(t, "fresh")
+	freshVol := n.volumeVol(t, "fresh")
 	e.mustVolumeMounts(t, node, freshVol, fresh.UID)
 	ctx, cancel = e.withDeadline()
 	freshIntent, err := readIntent(ctx, node, freshVol.ID)
@@ -164,21 +154,9 @@ func nodePluginRestart(t *testing.T, e *env) {
 	e.waitMountsGone(t, node, in.StagePath, publishPath(writer.UID, vol.PV))
 }
 
-// Exit criterion 5: a node reboot. `docker restart` of a kind worker is the
-// stand-in: every mount in its namespace is gone and the kubelet starts from
-// nothing, while its disk survives. Afterwards the pod is back and Ready, the
-// transport is remounted, the transport mount and the publish bind exist
-// exactly once each, nothing is mounted at the stage path, nothing is leaked, and the data is there: for a local volume the
-// directory was not recreated empty (the first-stage rule), for nfs3 the
-// export never went away.
+// A reboot recovers the volume's data and mounts on its worker.
 func TestNodeReboot(t *testing.T) {
 	e := loadEnv(t)
-	for _, variant := range []string{transportLocal, transportNFS3} {
-		runVariant(t, e, variant, func(t *testing.T) { nodeReboot(t, e) })
-	}
-}
-
-func nodeReboot(t *testing.T, e *env) {
 	// Reboot a worker the controller is not on, so that the test is about the
 	// node plugin and the kubelet, and the controller stays up for the cleanup.
 	ctx, cancel := e.withDeadline()
@@ -203,12 +181,8 @@ func nodeReboot(t *testing.T, e *env) {
 	n.createPod(t, podSpec{Name: "app", Claim: "data", Node: node, Run: stay(
 		"[ -f /data/first-run ] || echo created-before-the-reboot > /data/first-run\necho started >> /data/starts\nsync")})
 	app := n.waitPodReady(t, "app", "")
-	vol := n.volumeOf(t, "data")
+	vol := n.volumeVol(t, "data")
 	e.mustVolumeMounts(t, node, vol, app.UID)
-	if vol.Context.Transport.Kind == transportLocal {
-		t.Cleanup(func() { removeNodeDir(node, vol.itemDir()) })
-	}
-
 	ctx, cancel = e.withDeadline()
 	plugin, err := e.nodePluginPod(ctx, node)
 	if err != nil {
@@ -218,11 +192,8 @@ func nodeReboot(t *testing.T, e *env) {
 	pluginContainer := containerStatusID(plugin, "miami")
 	appContainer := containerID(app)
 	t.Logf("rebooting %s (docker restart); app container %s, plugin container %s", node, appContainer, pluginContainer)
-	err = restartNode(ctx, node)
 	cancel()
-	if err != nil {
-		t.Fatal(err)
-	}
+	e.rebootNode(t, node, vol.PV)
 
 	app = n.waitPodReady(t, "app", appContainer)
 	t.Logf("pod app is Ready again in container %s", containerID(app))
@@ -235,7 +206,7 @@ func nodeReboot(t *testing.T, e *env) {
 	out := n.runOnce(t, "data", node, "cat /data/first-run; echo ---; wc -l < /data/starts")
 	want := "created-before-the-reboot\n---\n2"
 	if strings.TrimSpace(out) != want {
-		t.Errorf("after the reboot the volume reads %q, want %q: the file written before the reboot must be there (the directory was not recreated empty) and the container must have started twice", strings.TrimSpace(out), want)
+		t.Errorf("after the reboot the volume reads %q, want %q: the file written before the reboot must be there and the container must have started twice", strings.TrimSpace(out), want)
 	}
 	t.Logf("after the reboot the volume still has its data: %q", strings.ReplaceAll(strings.TrimSpace(out), "\n", " | "))
 

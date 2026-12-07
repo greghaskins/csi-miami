@@ -2,6 +2,8 @@ package reconcile
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -9,12 +11,14 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/greghaskins/csi-miami/internal/deadline"
 	"github.com/greghaskins/csi-miami/internal/intent"
 	"github.com/greghaskins/csi-miami/internal/item"
-	"github.com/greghaskins/csi-miami/internal/item/directory"
+	"github.com/greghaskins/csi-miami/internal/mount"
 	"github.com/greghaskins/csi-miami/internal/mount/fake"
 	"github.com/greghaskins/csi-miami/internal/observe"
 	"github.com/greghaskins/csi-miami/internal/transport"
@@ -32,7 +36,7 @@ const (
 )
 
 // env is one node: a temporary directory tree (a transports root, a staging
-// root, and a host directory per local transport), an intent store, a
+// root, and a host directory per simulated NFS export), an intent store, a
 // simulated kernel, and a Reconciler over them. A second Reconciler made with
 // newReconciler shares the store and the kernel, which is what a restarted
 // process sees.
@@ -106,10 +110,7 @@ func (e *env) newReconciler(mods ...func(*Options)) *Reconciler {
 		Events:         e.events,
 		Now:            e.clock.Now,
 	}
-	d, err := e.dirItem(2*time.Second, nil)
-	if err != nil {
-		e.t.Fatal(err)
-	}
+	d := e.stageItem(2*time.Second, nil)
 	opts.Items = []item.Item{d}
 	for _, m := range mods {
 		m(&opts)
@@ -121,23 +122,82 @@ func (e *env) newReconciler(mods ...func(*Options)) *Reconciler {
 	return r
 }
 
-// dirItem is the directory item over the simulated kernel. before, if set,
-// runs at the start of every stat of an item directory.
-func (e *env) dirItem(timeout time.Duration, before func()) (item.Item, error) {
-	return directory.New(directory.Config{
-		Root: e.tRoot, Mounter: e.sim, Timeout: timeout,
-		Ensure: func(_, dir string, _ uint32) error { return os.MkdirAll(e.hostPath(dir), 0o755) }, //nolint:gosec // the mode the directory item makes
-		Stat: func(p string) (fs.FileInfo, error) {
-			if before != nil {
-				before()
-			}
-			return os.Stat(e.hostPath(p))
-		},
-	})
+// stagedItem models a device mounted at its stage path. The real volume
+// implementation has its own NBD and filesystem tests.
+type stagedItem struct {
+	stageRootItem
+	e       *env
+	timeout time.Duration
+	calls   deadline.Set
+	stat    func(string) (fs.FileInfo, error)
+}
+
+func (v *stagedItem) Converge(ctx context.Context, in intent.Intent, obs item.Observed) error {
+	id, err := in.ID()
+	if err != nil {
+		return err
+	}
+	dir, err := in.Context().Dir(v.e.tRoot, id)
+	if err != nil {
+		return err
+	}
+	info, err := deadline.Run(ctx, v.timeout, "stat", &v.calls, dir, func(context.Context) (fs.FileInfo, error) { return v.stat(dir) })
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return item.ErrItemMissing
+	case errors.Is(err, mount.ErrBusy), errors.Is(err, mount.ErrTimeout), errors.Is(err, syscall.ESTALE):
+		return fmt.Errorf("%w: %w", item.ErrTransportUnavailable, err)
+	case err != nil:
+		return err
+	case !info.IsDir():
+		return item.ErrItemNotDirectory
+	}
+	if m, ok := obs.Mounts.At(in.StagePath); ok {
+		if m.Source != in.VolumeID || m.FSType != "ext4" {
+			return item.ErrStageConflict
+		}
+		return nil
+	}
+	v.e.sim.addMount(in.StagePath, "ext4", in.VolumeID)
+	return nil
+}
+
+func (v *stagedItem) Teardown(ctx context.Context, in intent.Intent, obs item.Observed) error {
+	m, ok := obs.Mounts.At(in.StagePath)
+	if !ok {
+		return nil
+	}
+	if m.Source != in.VolumeID || m.FSType != "ext4" {
+		return item.ErrStageConflict
+	}
+	return v.e.sim.Unmount(ctx, in.StagePath, 0, m.ID)
+}
+
+func (e *env) stageItem(timeout time.Duration, before func()) *stagedItem {
+	return &stagedItem{e: e, timeout: timeout, stat: func(p string) (fs.FileInfo, error) {
+		if before != nil {
+			before()
+		}
+		return os.Stat(e.hostPath(p))
+	}}
+}
+
+func testExport(path string) transport.Spec {
+	return transport.Spec{Kind: transport.KindNFS3, Server: "192.0.2.10", Export: path}
+}
+func (e *env) transportMounted(name string) bool {
+	m, ok := e.visible(e.tdir(name))
+	return ok && m.FSType == "nfs"
+}
+func (e *env) stageMounted(in intent.Intent) {
+	e.t.Helper()
+	if m, ok := e.visible(in.StagePath); !ok || m.Source != in.VolumeID {
+		e.t.Errorf("missing volume stage mount at %s", in.StagePath)
+	}
 }
 
 // hostPath rewrites a path inside a transport mount to the host directory
-// the transport is a bind of.
+// that represents the simulated export.
 func (e *env) hostPath(p string) string {
 	e.hostMu.Lock()
 	defer e.hostMu.Unlock()
@@ -204,14 +264,14 @@ func (e *env) converge(volumeID string) error {
 	return <-req.done
 }
 
-// host returns the host directory of a local transport called name, making it.
+// host returns the host directory of a simulated export called name, making it.
 func (e *env) host(name string) string {
 	e.t.Helper()
 	d := filepath.Join(e.base, "export", name)
 	if err := os.MkdirAll(d, 0o750); err != nil {
 		e.t.Fatal(err)
 	}
-	spec := transport.Spec{Kind: transport.KindLocal, Path: d}
+	spec := testExport(d)
 	mp, err := spec.MountPoint(e.tRoot)
 	if err != nil {
 		e.t.Fatal(err)
@@ -222,17 +282,17 @@ func (e *env) host(name string) string {
 	return d
 }
 
-// tdir is where the local transport of the named host directory is mounted.
+// tdir is where the named export is mounted.
 func (e *env) tdir(hostName string) string {
 	e.t.Helper()
-	d, err := transport.Spec{Kind: transport.KindLocal, Path: e.host(hostName)}.MountPoint(e.tRoot)
+	d, err := testExport(e.host(hostName)).MountPoint(e.tRoot)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	return d
 }
 
-// vol returns the intent of volume name on the local transport of the named
+// vol returns the intent of volume name on the NFS export of the named
 // host directory, and makes the volume's directory in it.
 func (e *env) vol(hostName, name string) intent.Intent {
 	e.t.Helper()
@@ -242,11 +302,12 @@ func (e *env) vol(hostName, name string) intent.Intent {
 	}
 	return intent.Intent{
 		Version:    intent.Version,
-		VolumeID:   "directory:" + name,
-		Kind:       volume.KindDirectory,
-		Transport:  transport.Spec{Kind: transport.KindLocal, Path: h},
+		VolumeID:   "volume:" + name,
+		Kind:       volume.KindVolume,
+		Transport:  testExport(h),
 		StagePath:  e.stage(name),
-		AccessMode: "MULTI_NODE_MULTI_WRITER",
+		AccessMode: "SINGLE_NODE_WRITER",
+		Volume:     stageParams(),
 	}
 }
 
@@ -282,8 +343,7 @@ func (e *env) isBind(mountPoint, src string) bool {
 	return ok
 }
 
-// srcOf is what each publish of the volume is a bind of: its directory in the
-// transport.
+// srcOf is what each publish of the volume is a bind of: its stage mount.
 func (e *env) srcOf(in intent.Intent) string {
 	e.t.Helper()
 	src, err := e.r.items[in.Kind].PublishSource(in)
@@ -294,7 +354,7 @@ func (e *env) srcOf(in intent.Intent) string {
 }
 
 // noStageMount fails the test if anything is mounted at the volume's stage
-// path: a directory volume leaves it empty.
+// path after teardown.
 func (e *env) noStageMount(in intent.Intent) {
 	e.t.Helper()
 	if m, ok := e.visible(in.StagePath); ok {

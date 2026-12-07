@@ -49,7 +49,7 @@ func TestTargetsOutsideTheDriversScopeAreRefused(t *testing.T) {
 			before := e.sim.table()
 			e.sim.Reset()
 
-			err := e.r.Unpublish(bg, "directory:pvc-x", tt.target)
+			err := e.r.Unpublish(bg, "volume:pvc-x", tt.target)
 			if !errors.Is(err, ErrTargetOutsideScope) {
 				t.Errorf("Unpublish = %v, want ErrTargetOutsideScope", err)
 			}
@@ -129,7 +129,7 @@ func TestTheDirectoryAboveEitherRootIsRefusedWithNoRecords(t *testing.T) {
 	e := newEnv(t)
 	tr := filepath.Join(e.base, "branch-a", "x", "miami")
 	sr := filepath.Join(e.base, "branch-b", "y", "stage")
-	r, err := New(e.store, e.sim, Options{TransportsRoot: tr, StageRoot: sr})
+	r, err := New(e.store, e.sim, Options{TransportsRoot: tr, StageRoot: sr, Items: e.r.opts.Items})
 	mustNil(t, "New", err)
 
 	// No loop runs here, so a request that is not refused would wait for a
@@ -145,8 +145,8 @@ func TestTheDirectoryAboveEitherRootIsRefusedWithNoRecords(t *testing.T) {
 		"the common ancestor":                    e.base,
 	} {
 		for op, err := range map[string]error{
-			"Unpublish": r.Unpublish(ctx, "directory:pvc-x", target),
-			"Publish":   r.Publish(ctx, "directory:pvc-x", intent.Publish{TargetPath: target}),
+			"Unpublish": r.Unpublish(ctx, "volume:pvc-x", target),
+			"Publish":   r.Publish(ctx, "volume:pvc-x", intent.Publish{TargetPath: target}),
 		} {
 			if !errors.Is(err, ErrTargetOutsideScope) {
 				t.Errorf("%s of %s: %v, want ErrTargetOutsideScope", op, name, err)
@@ -155,7 +155,7 @@ func TestTheDirectoryAboveEitherRootIsRefusedWithNoRecords(t *testing.T) {
 	}
 	// A sibling of the roots is none of that: it is accepted, and then waits
 	// for a pass, so the deadline ends it.
-	if err := r.Unpublish(ctx, "directory:pvc-x", filepath.Join(e.base, "branch-a", "pods", "p1")); errors.Is(err, ErrTargetOutsideScope) || !errors.Is(err, context.DeadlineExceeded) {
+	if err := r.Unpublish(ctx, "volume:pvc-x", filepath.Join(e.base, "branch-a", "pods", "p1")); errors.Is(err, ErrTargetOutsideScope) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("a path beside the roots: %v, want it accepted and waiting", err)
 	}
 }

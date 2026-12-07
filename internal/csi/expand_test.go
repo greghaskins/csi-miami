@@ -125,7 +125,7 @@ func TestControllerExpandSizeSurvivesAControllerRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A new controller over the same transports remembers nothing in memory.
-	fresh, err := NewController(ControllerOptions{Root: e.root, Mounter: e.mounter, PVs: e.pvs, AllowDirectoryKind: true})
+	fresh, err := NewController(ControllerOptions{Root: e.root, Mounter: e.mounter, PVs: e.pvs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,9 +197,8 @@ func TestControllerExpandDirectoryKindStaysUnsupported(t *testing.T) {
 	e.pvs.Add(pvFor(resp))
 	r := expandReq(nameA, 30*mib, 0)
 	r.VolumeId = "directory:" + nameA
-	r.VolumeCapability = rwx()[0]
-	if _, err := e.ctrl.ControllerExpandVolume(context.Background(), r); codeOf(err) != codes.Unimplemented {
-		t.Errorf("code = %v, want Unimplemented", codeOf(err))
+	if _, err := e.ctrl.ControllerExpandVolume(context.Background(), r); codeOf(err) != codes.NotFound {
+		t.Errorf("code = %v, want NotFound", codeOf(err))
 	}
 	if ents, _ := os.ReadDir(e.mountDir()); len(ents) != 1 {
 		t.Errorf("the transport holds %v after a refused expand, want only the directory", ents)
@@ -293,8 +292,6 @@ func TestNodeExpandRefusesShrink(t *testing.T) {
 
 func TestNodeExpandErrors(t *testing.T) {
 	t.Parallel()
-	dir := stagedVolumeRecord()
-	dir.VolumeID, dir.Kind, dir.Volume = nodeVol, volume.KindDirectory, nil
 	tests := []struct {
 		name string
 		rec  *fakeRec
@@ -307,7 +304,7 @@ func TestNodeExpandErrors(t *testing.T) {
 		{"past the limit once rounded", &fakeRec{record: stagedVolumeRecord()}, func(r *csi.NodeExpandVolumeRequest) { r.CapacityRange.LimitBytes = 31 * mib }, codes.OutOfRange},
 		{"a volume that is not staged", &fakeRec{}, func(*csi.NodeExpandVolumeRequest) {}, codes.NotFound},
 		{"an unreadable record", &fakeRec{getErr: errors.New("boom")}, func(*csi.NodeExpandVolumeRequest) {}, codes.Unavailable},
-		{"a directory", &fakeRec{record: dir}, func(r *csi.NodeExpandVolumeRequest) { r.VolumeId = nodeVol }, codes.Unimplemented},
+		{"a legacy directory ID", &fakeRec{}, func(r *csi.NodeExpandVolumeRequest) { r.VolumeId = "directory:" + nameA }, codes.NotFound},
 		{"the reconciler fails", &fakeRec{record: stagedVolumeRecord(), err: reconcile.ErrStopped}, func(*csi.NodeExpandVolumeRequest) {}, codes.Unavailable},
 	}
 	for _, tt := range tests {

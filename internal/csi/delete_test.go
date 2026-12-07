@@ -81,7 +81,7 @@ func TestDeleteVolumeInputs(t *testing.T) {
 	if _, err := e.ctrl.DeleteVolume(context.Background(), deleteReq("")); codeOf(err) != codes.InvalidArgument {
 		t.Errorf("empty ID: code = %v, want InvalidArgument", codeOf(err))
 	}
-	for _, id := range []string{"fake-vol-id", "image:" + nameA, "directory:", "directory:a/b", "directory:.."} {
+	for _, id := range []string{"fake-vol-id", "image:" + nameA, "volume:", "volume:a/b", "directory:" + nameA, "volume:.."} {
 		if _, err := e.ctrl.DeleteVolume(context.Background(), deleteReq(id)); err != nil {
 			t.Errorf("ID %q that is not ours: %v, want success", id, err)
 		}
@@ -89,7 +89,7 @@ func TestDeleteVolumeInputs(t *testing.T) {
 	if got := e.pvs.Calls(); len(got) != 0 {
 		t.Errorf("PVs were read for IDs that are not ours: %v", got)
 	}
-	if !strings.Contains(e.logs.String(), "could not have issued") {
+	if !strings.Contains(e.logs.String(), "unsupported volume ID") {
 		t.Errorf("an ID that is not ours was not logged: %s", e.logs.String())
 	}
 }
@@ -126,7 +126,7 @@ func TestDeleteVolumeNeverDeletesOnDoubt(t *testing.T) {
 		{"reclaim policy Retain", func(_ *env, pv *kube.PV) { pv.ReclaimPolicy = "Retain" }, codes.Unavailable, "reclaim policy"},
 		{"reclaim policy Recycle", func(_ *env, pv *kube.PV) { pv.ReclaimPolicy = "Recycle" }, codes.Unavailable, "reclaim policy"},
 		{"no reclaim policy", func(_ *env, pv *kube.PV) { pv.ReclaimPolicy = "" }, codes.Unavailable, "reclaim policy"},
-		{"handle of another volume", func(_ *env, pv *kube.PV) { pv.VolumeHandle = "directory:" + nameB }, codes.Unavailable, "volume handle"},
+		{"handle of another volume", func(_ *env, pv *kube.PV) { pv.VolumeHandle = "volume:" + nameB }, codes.Unavailable, "volume handle"},
 		{"handle of another kind", func(_ *env, pv *kube.PV) { pv.VolumeHandle = "image:" + nameA }, codes.Unavailable, "volume handle"},
 		{"empty handle", func(_ *env, pv *kube.PV) { pv.VolumeHandle = "" }, codes.Unavailable, "volume handle"},
 		{"no attributes", func(_ *env, pv *kube.PV) { pv.VolumeAttributes = nil }, codes.Unavailable, "do not decode"},
@@ -244,13 +244,13 @@ func TestDeleteVolumeRefusesASymlinkedSubdir(t *testing.T) {
 	mustSymlink(t, outside, teams)
 
 	_, err := e.ctrl.DeleteVolume(context.Background(), deleteReq(resp.GetVolume().GetVolumeId()))
-	if codeOf(err) != codes.Unavailable || !strings.Contains(err.Error(), "not a plain directory") {
-		t.Fatalf("error = %v, want Unavailable naming a plain directory", err)
+	if codeOf(err) != codes.Unavailable || !strings.Contains(err.Error(), "cannot read the holder") {
+		t.Fatalf("error = %v, want Unavailable from checking the holder", err)
 	}
 	mustExist(t, filepath.Join(outside, nameA, "precious"))
 }
 
-func TestDeleteVolumeMissingDirectoryOrSubdirIsSuccess(t *testing.T) {
+func TestDeleteVolumeMissingDirectoryWithAndWithoutItsHolderParent(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	resp := e.create(nameA, "subdir", "teams/blue")
@@ -264,8 +264,10 @@ func TestDeleteVolumeMissingDirectoryOrSubdirIsSuccess(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(e.mountDir(), "teams")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.ctrl.DeleteVolume(context.Background(), deleteReq(resp.GetVolume().GetVolumeId())); err != nil {
-		t.Errorf("missing subdir: %v", err)
+	// The holder lives beside the store. If that parent vanished, its
+	// ownership cannot be checked and the controller asks for a retry.
+	if _, err := e.ctrl.DeleteVolume(context.Background(), deleteReq(resp.GetVolume().GetVolumeId())); codeOf(err) != codes.Unavailable {
+		t.Errorf("missing holder parent: %v, want Unavailable", err)
 	}
 }
 
@@ -355,13 +357,13 @@ func TestContextOfPV(t *testing.T) {
 	e := newEnv(t)
 	resp := e.create(nameA)
 	good := pvFor(resp)
-	id := volume.ID{Kind: volume.KindDirectory, Name: nameA}
+	id := volume.ID{Kind: volume.KindVolume, Name: nameA}
 
 	vctx, err := contextOfPV(good, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if vctx.Transport != nfsSpec || vctx.Kind != volume.KindDirectory {
+	if vctx.Transport != nfsSpec || vctx.Kind != volume.KindVolume {
 		t.Errorf("context = %+v", vctx)
 	}
 
@@ -383,14 +385,11 @@ func TestDeleteVolumeNeverTreatsASubdirAsAVolume(t *testing.T) {
 	writeFile(t, filepath.Join(vol, "keep"), "x")
 	spoof := pvFor(resp)
 	spoof.Name = "team-a"
-	spoof.VolumeHandle = "directory:team-a"
-	spoof.VolumeAttributes = map[string]string{
-		"miami/kind": "directory", "miami/transport.kind": "nfs3",
-		"miami/transport.server": "192.0.2.10", "miami/transport.export": "/export/data",
-	}
+	spoof.VolumeHandle = "volume:team-a"
+	delete(spoof.VolumeAttributes, "miami/subdir")
 	e.pvs.Add(spoof)
 
-	if _, err := e.ctrl.DeleteVolume(context.Background(), deleteReq("directory:team-a")); err != nil {
+	if _, err := e.ctrl.DeleteVolume(context.Background(), deleteReq("volume:team-a")); err != nil {
 		t.Fatal(err)
 	}
 	mustExist(t, filepath.Join(vol, "keep"))
@@ -447,7 +446,7 @@ func TestDeleteVolumeWhenTheMountTableFailsAfterTheMount(t *testing.T) {
 	e := newEnv(t)
 	id, dir, sibling := volumeWithContent(t, e)
 	flaky := &afterFirstMounts{Mounter: e.mounter, n: 1}
-	ctrl, err := NewController(ControllerOptions{Root: e.root, Mounter: flaky, PVs: e.pvs, AllowDirectoryKind: true})
+	ctrl, err := NewController(ControllerOptions{Root: e.root, Mounter: flaky, PVs: e.pvs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,45 +460,6 @@ func TestDeleteVolumeWhenTheMountTableFailsAfterTheMount(t *testing.T) {
 	}
 	mustExist(t, filepath.Join(dir, "a.txt"))
 	mustExist(t, filepath.Join(sibling, "keep.txt"))
-}
-
-// The controller cannot reach the disk of the node a local volume was for: the
-// call succeeds, says so in a warning, and touches nothing (decision 23).
-func TestDeleteVolumeOfALocalVolumeSucceedsAndDeletesNothing(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	req := e.createReq(nameA)
-	req.Parameters = e.localParams()
-	resp, err := e.ctrl.CreateVolume(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.pvs.Add(pvFor(resp))
-	// A directory at the path the node would use, in the controller's own
-	// file system: nothing may remove it.
-	keep := filepath.Join(e.host, nameA, "keep")
-	writeFile(t, keep, "x")
-
-	if _, err := e.ctrl.DeleteVolume(context.Background(), deleteReq(resp.GetVolume().GetVolumeId())); err != nil {
-		t.Fatal(err)
-	}
-	mustExist(t, keep)
-	if calls := e.mounter.Calls(); len(calls) != 0 {
-		t.Errorf("the mounter was called: %v", calls)
-	}
-	logs := e.logs.String()
-	if !strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "local volume") {
-		t.Errorf("no warning about the local volume:\n%s", logs)
-	}
-
-	// A local volume's PV is held to the same standard as any other: a handle
-	// of another volume is still Unavailable.
-	pv, _ := e.pvs.GetPV(context.Background(), nameA)
-	pv.VolumeHandle = "directory:" + nameB
-	e.pvs.Add(pv)
-	if _, err := e.ctrl.DeleteVolume(context.Background(), deleteReq(resp.GetVolume().GetVolumeId())); codeOf(err) != codes.Unavailable {
-		t.Errorf("handle of another volume: code = %v, want Unavailable", codeOf(err))
-	}
 }
 
 // The files left beside a deleted volume are removed relative to a descriptor

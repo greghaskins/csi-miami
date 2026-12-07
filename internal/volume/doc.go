@@ -1,6 +1,6 @@
 // Package volume defines the identity and the context of a driver volume.
 //
-// A volume ID is "<kind>:<name>"; it is opaque to everything except the code
+// A volume ID is "volume:<name>"; it is opaque to everything except the code
 // that reads the kind and name back with ParseID. The name is always
 // pvc-<uuid>, in lower-case hex, the shape the external-provisioner gives a
 // PV (IsPVName): NewID and ParseID refuse any other, and so do MatchesID and
@@ -22,8 +22,7 @@
 // The optional mode parameter is the mode of the volume's own directory when
 // the driver creates it (ParseMode: up to four octal digits, 0755 by default).
 // The context carries it in the canonical four-digit form under miami/mode,
-// and only when the StorageClass sets it, so that the node, which creates a
-// local volume's directory, sees it too.
+// and only when the StorageClass sets it.
 //
 // StorageClass parameters are parsed by ParseParameters, the subdir template
 // is expanded by ResolveSubdir, and NewContext does both and validates the

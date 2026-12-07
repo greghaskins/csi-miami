@@ -145,18 +145,14 @@ jobs:
           echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
       - run: make envtest
 
-  # csi-sanity (the version mise.toml pins) against the identity, controller
-  # and node services on a local transport, with real bind mounts for the node
-  # half, and the delete-path tests that mount real file systems and race
-  # renames and mounts against the removal, as root under `unshare --mount
-  # --propagation private` (hack/sanity.sh), natively on each architecture. The
-  # output is uploaded when it fails.
+  # Exercise csi-sanity against a real NBD volume backed by NFSv3 and
+  # verify the create/delete mount guards in a private mount namespace.
   sanity:
     name: sanity (${{ matrix.arch }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -181,6 +177,10 @@ jobs:
           test -n "$version"
           GOBIN="${RUNNER_TEMP}/bin" go install "github.com/kubernetes-csi/csi-test/v5/cmd/csi-sanity@v${version}"
           echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
+      - name: Install volume tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq e2fsprogs cryptsetup-bin
       - name: Run csi-sanity as root
         run: sudo -E env "PATH=$PATH" make sanity 2>&1 | tee "${RUNNER_TEMP}/sanity.log"
         shell: bash
@@ -191,7 +191,7 @@ jobs:
           path: ${{ runner.temp }}/sanity.log
           if-no-files-found: ignore
 
-  # The mount, observe, transport, reconcile and node-command packages against the real kernel,
+  # The mount, transport and block storage packages against the real kernel,
   # natively on each architecture: hack/smoke.sh builds each package's smoke
   # tests and runs them as root under `unshare --mount --propagation
   # private`, so nothing they mount outlives or escapes them. Its last step
@@ -354,29 +354,8 @@ jobs:
           path: ${{ runner.temp }}/deploy/
           if-no-files-found: ignore
 
-  # The driver on kind, end to end (hack/e2e-kind.sh, test/e2e): a cluster of
-  # one control plane and two workers, this run's image for this architecture
-  # (pulled by digest, tagged with its content tag, loaded into the nodes,
-  # never pulled by them), and exit criteria 1 to 6 of the M1 plan as Go tests driven
-  # through the API: two pods on two nodes share an nfs3 volume, a local volume
-  # lives on one node, delete removes (nfs3) or leaves (local) the directory,
-  # also across a controller restart, a node plugin restart changes nothing, a
-  # node reboot (docker restart of a worker) loses nothing and leaks nothing,
-  # and the metrics are served. For nfs3 the kernel NFSv3 server of
-  # hack/nfs-server runs on the docker network of the kind nodes, and a
-  # restart of that server (its export is a docker volume) is reported by the
-  # node plugin and changes none of the mounts. A failing
-  # run uploads what the tests dumped (driver logs, YAML, events, mountinfo),
-  # the test output, kind's logs and the NFS server's output.
-  #
-  # The nfs3 legs also run the volume kind's tests (exit criteria 1 to 9 and
-  # 6a of the M2 plan): ext4 semantics, a reschedule, a node plugin restart, a
-  # block server kill, a NAS outage longer than the major timeout with no hung
-  # task in the kernel log, takeover by the out-of-service taint and by the
-  # force-detach annotation, an orphan drain, a node reboot that reuses the
-  # cache, the restore drill and an online expansion. They need the nbd and
-  # dm-crypt modules on the runner (hack/e2e-kind.sh loads them) and
-  # cryptsetup and e2fsprogs for the restore drill.
+  # Exercise the driver on kind with a kernel NFSv3 server, chunk-backed
+  # volumes, kernel NBD and systemd. Upload cluster and driver logs on failure.
   e2e-kind:
     name: e2e-kind (${{ matrix.transport }}, ${{ matrix.arch }}, ${{ matrix.shard }})
     needs: [changes, image]
@@ -398,10 +377,6 @@ jobs:
           - arch: arm64
             transport: nfs3
             runner: ubuntu-24.04-arm
-          - arch: amd64
-            shard: all
-            transport: local
-            runner: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -433,9 +408,8 @@ jobs:
           docker tag "${name}@${DIGEST}" "${name}:${TAG}"
           echo "image=${name}:${TAG}" >> "$GITHUB_OUTPUT"
       # The volume tests restore a volume on the runner and check it there
-      # (hack/e2e-kind.sh checks for the tools; the nfs3 legs need these two).
+      # (hack/e2e-kind.sh checks for the tools).
       - name: Install cryptsetup and e2fsprogs
-        if: matrix.transport == 'nfs3'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq cryptsetup-bin e2fsprogs

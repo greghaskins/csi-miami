@@ -18,7 +18,7 @@ import (
 
 const (
 	pvName   = "pvc-00000000-0000-4000-8000-000000000001"
-	volumeID = "directory:" + pvName
+	volumeID = "volume:" + pvName
 )
 
 // eventsAPI is an API server that has PVs and records events.

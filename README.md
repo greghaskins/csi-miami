@@ -58,31 +58,15 @@ The `miami node` DaemonSet runs on every worker node and does all the mounting. 
 small `miami controller` Deployment creates and deletes volumes on the NAS.
 Details: [architecture brief](docs/design/2026-10-30-architecture-brief.md).
 
-Applications choose between two kinds.
+StorageClasses provision a single kind, `volume`.
 
 A **volume** is a block device. The live data is on the node, in a cache; the NAS holds point-in-time **generations** of it, as content-addressed chunks plus a manifest naming them (`chunks/<aa>/<sha256>`, `manifests/<epoch>.<n>`, `current`). Each volume gets one `miami blockd` block server, a transient systemd unit on the host (`miami-blockd-<volume>.service`) that serves an nbd device from the cache and publishes a generation every few minutes, at a watermark of unpublished data, on request, and always at unstage. The plugin pod can restart, upgrade or crash without the device noticing; a killed block server is restarted by systemd and re-points the same device. A volume is encrypted (LUKS2) unless its class says `encryption: "off"`, so the chunks on the NAS are ciphertext. Discards pass through, so deleting files shrinks the store; the price is that a reader of the store learns which blocks are free (a freed or never-written chunk is named in the manifest as the all-zero chunk), never what the others hold (design 4.12 and decision 69). Operating one: [docs/operating-volumes.md](docs/operating-volumes.md). Design: [chunk-backed volumes](docs/design/2026-11-03-chunk-backed-volumes-design.md).
 
-A **blob store** is an S3-style object store a pod talks to rather than mounts: `miami blobd`, a stateless service that keeps each object as content-addressed chunks on the NAS in the same store format, sealed with the store's key, and publishes it with one atomic link. Any number of blobd replicas write to one store with nothing to coordinate, because every chunk write is idempotent and every publish is atomic; a write is acknowledged only once it is on the NAS, and a node-local cache serves reads. It is a separate project with minimal S3 semantics (decision 61); nothing of it is built yet.
-
-Underneath both is one chunk format on the NAS, one backup (the NAS's own file-level copy of the chunk directories) and one restore drill. A third item, the **directory** (a subdirectory of the export bound into a pod), is internal: it is the substrate blobd's replicas mount, the non-holder side of RWX volumes in M3, and the hook for a non-Kubernetes file share later. It is not a class applications pick (decision 62; see "The directory kind" below).
-
-## Two kinds
-
-| | Volume | Blob store |
-|---|---|---|
-| What a pod gets | a disk: ext4 on a block device | an S3-style endpoint (`miami blobd`) |
-| Location | the NAS, cached on the node | the NAS, with a node-local read cache |
-| Sharing | one node (RWO); many nodes by re-export in M3 | shared by construction; scale blobd replicas |
-| Encryption | on by default, or off (`-plain`) | on by default, or off |
-
 ## Supported today
 
-| | Location | Sharing | Encryption |
-|---|---|---|---|
-| **Volumes** | **NAS:** available | **single node:** available<br>**shared:** not yet (M3, re-export) | **off:** available (`-plain` classes)<br>**on:** available (the default) |
-| **Blob stores** | **NAS:** planned | **shared:** planned | **off, on:** planned |
+The driver serves single-node read/write volumes over NFSv3, with encryption on or off. A volume can move between nodes after its holder publishes the final generation. Shared mounts by re-export are planned for M3. The throughput gate (`miami bench` on a Raspberry Pi 4) passed within 1.5x of a loop device on every phase.
 
-"Available" means merged on `main` and covered by tests: unit, sanity and the kind end-to-end suite on both architectures. For volumes the end-to-end suite runs in the nfs3 variant, and the throughput gate (G1, `miami bench` on a Raspberry Pi 4) passed within 1.5x of a loop device on every phase. "Planned" is blobd, a separate project. The `local` transport (a volume on the node's own disk) is retired (decision 63): a volume lives on the NAS and is cached on the node, which is what lets it move between nodes.
+The planned **blob store** is an S3-style object store a pod talks to rather than mounts: `miami blobd`, a stateless service that keeps each object as content-addressed chunks on the NAS in the same store format, sealed with the store's key, and publishes it with one atomic link. Any number of blobd replicas write to one store with nothing to coordinate, because every chunk write is idempotent and every publish is atomic; a write is acknowledged only once it is on the NAS, and a node-local cache serves reads. It is a separate project with minimal S3 semantics (decision 61); nothing of it is built yet.
 
 ## Installation
 
@@ -165,7 +149,7 @@ replacements:
 
 **Control planes.** The driver runs on worker nodes by default: a required node affinity on the node DaemonSet and the controller Deployment excludes nodes labelled `node-role.kubernetes.io/control-plane` or `node-role.kubernetes.io/master`. The DaemonSet tolerates every taint, so custom taints on workers do not keep it off. To run the driver on control planes, remove the affinity in your overlay with a JSON patch (the base kustomization.yaml has the snippet).
 
-**Volume kind.** A node serves volumes only when it has what they need, probed on every pass and exported as `miami_node_capability{feature}`; a node missing one still serves the directory kind, and a volume staged there waits with the `prerequisite-missing` condition.
+**Node prerequisites.** The driver probes each feature on every reconciliation pass and exports the results as `miami_node_capability{feature}`. A volume waits with the `prerequisite-missing` condition until its node has the features it needs.
 
 | Feature | What the node needs |
 |---|---|
@@ -186,15 +170,15 @@ kubectl apply -k deploy/kustomize/base
 kubectl apply -k deploy/kustomize/examples
 ```
 
-Edit the examples first: in `miami-remote-vol-rwo.yaml` and `miami-remote-vol-rwo-plain.yaml` set `transport.server` and `transport.export`. Both are volume classes; there is no directory class to deploy (decision 62).
+Edit the examples first: in `miami-remote-vol-rwo.yaml` and `miami-remote-vol-rwo-plain.yaml` set `transport.server` and `transport.export`.
 
 ## StorageClass parameters
 
-**Naming.** A class is named `miami-<location>-<type>-<sharing>`, with a `-plain` suffix when a volume class is not encrypted. `type` is `vol` (a block volume; `dir` is the internal directory kind), `location` is `remote` (a network server, NFSv3 today; `local` is retired), and `sharing` is `rwo` (one node) or `rwx` (many nodes, M3). A volume is encrypted by default, so the encrypted class has no suffix and the unencrypted one says so: `miami-remote-vol-rwo` (an encrypted volume on the NAS) and `miami-remote-vol-rwo-plain` (the same, unencrypted: the chunks on the NAS are plaintext ext4 blocks).
+The example class `miami-remote-vol-rwo` provides an encrypted volume on the NAS. The `-plain` variant stores plaintext ext4 blocks on the NAS.
 
 | Parameter | Values | Required | Meaning |
 |---|---|---|---|
-| `kind` | `volume` | yes | Item type. `directory` is internal and refused (below) |
+| `kind` | `volume` | yes | Chunk-backed NBD volume |
 | `transport.kind` | `nfs3` | yes | Transport type. `local` is retired (decision 63) and refused for a volume: a chunk store on the node's own disk would only back up the node to itself |
 | `transport.server` | IPv4 (lower case), hostname (lower case) | yes | NFS server; IPv6 and ports not supported |
 | `transport.export` | absolute path | yes | NFS export path |
@@ -221,17 +205,13 @@ A volume is ext4 (`csi.storage.k8s.io/fstype: ext4`, or no `fsType` at all; any 
 
 **The key.** An encrypted class names a Secret in the claim's namespace for both the node-stage and the node-publish references (so a restage from a publish still has the key after a plugin restart); the examples use `miami-volume-key`. Its `key` entry is the key, byte for byte, and must be between 32 and 4096 bytes (a shorter or longer one is refused as `InvalidArgument` at stage and publish, naming the entry and its length, never the value); generate one with `openssl rand -base64 48`, and is read only to format and open the volume: it is held in memory, never written to the intent record, an event or a log, and never reaches the block server. Create the Secret before the first claim in a namespace, and do not delete it while volumes use the class. To rotate, set `previousKey` to the old value and `key` to the new one; at the next stage of each volume, if `key` does not open the volume and `previousKey` does, the keyslot is changed to `key` (`cryptsetup luksChangeKey`) and the volume opens. A volume that is already staged is not touched until it is next staged. Remove `previousKey` once every volume has been staged again. **Rotation changes a keyslot, not the master key.** `cryptsetup luksChangeKey` re-wraps the same volume (master) key under the new key; the data is not re-encrypted. Every older copy of the volume's header (older generations in the store, NAS snapshots, offsite copies) still opens with the old key, and anyone who held the old key and can read one of those copies can read the data. If a key may have been compromised, rotation is not enough: create a new volume with a new key and copy the data into it (mount both, copy, and delete the old volume and its snapshots and offsite copies), because only a new volume has a new master key. A missing key is the `key-required` condition (and a `KeyRequired` event); a key that matches neither is `bad-key`.
 
-## The directory kind (internal)
+## Upgrading from directory volumes
 
-`kind: directory` binds a subdirectory of the NAS export straight into the pod: no device, no cache, no daemon, no holder, no encryption and no fencing. It is kept as plumbing (decision 62), not as a product: blobd's replicas will mount their store this way, M3's RWX volumes mount the holder node's re-export this way, and a file share for something outside Kubernetes would too. Applications choose a volume.
-
-The controller refuses to provision it: `CreateVolume` for a class of `kind: directory` returns `InvalidArgument`, naming decision 62 and `kind: "volume"` as the fix. Directory volumes that already exist keep staging, publishing and deleting until they are deleted. No example class offers the kind; the end-to-end suite carries its own (`deploy/kustomize/overlays/e2e`) and turns the kind on in its controller, and the driver's own manifests will do the same where they need it.
-
-What an existing directory volume's class accepts, for completeness: the transport parameters above, `subdir`, and `mode` (1 to 4 octal digits; the mode of the directory when created, default `0755`; `0777` for root-squashed exports and `2775` setgid are the common ones; setuid is refused; an existing directory is adopted and never chmod'ed). Access modes `SINGLE_NODE_WRITER`, `SINGLE_NODE_MULTI_WRITER`, `MULTI_NODE_MULTI_WRITER` and `MULTI_NODE_READER_ONLY`; no `fsType`; a class that sets a volume parameter is refused. Its semantics are NFSv3's (see "Limitations"), and its cross-node locking is the helper below.
+Before upgrading, check for PVs with a `directory:` volume handle. Migrate their files to new `kind: volume` claims and retire the old claims using the previous driver. The new driver cannot stage or reclaim directory volumes. Changing the kind on a PV does not convert its files into a chunk store. Remove `--allow-directory-kind` from any custom controller manifest.
 
 ## Locking across nodes
 
-Cross-node coordination on the directory kind: the kernel's `flock` does not work across nodes because the NFS mount uses `nolock`, so it uses `mkdir` and `O_EXCL`, which are server round-trips. The `miami lock` helper wraps these:
+On a shared NFS export mounted with `nolock`, the standalone `miami lock` helper coordinates writers using `mkdir` and `O_EXCL`.
 
 ```sh
 miami lock acquire --dir <path> --name <lock> --holder <string>
@@ -263,16 +243,14 @@ The helper runs the command in its own process group. SIGTERM or SIGINT sent to 
 
 ## Limitations
 
-**The transport, and the directory kind**
+**NFSv3 backing store**
 
 - **Close-to-open consistency on NFSv3.** Attribute cache is 30 seconds. A file or directory created on another node is seen on the next lookup; directory listings lag up to 30 seconds.
 - **No cross-node `flock` or `fcntl` locks.** The mount uses `nolock`. Use `miami lock` or `mkdir` with `O_EXCL`.
 - **Soft NFS mounts.** During an outage, I/O blocks up to 180 seconds, then fails with `ETIMEDOUT`. A program holding a file open across a server restart must check errors on `fsync` and `close` and write again. Requires Linux 5.3+ for `softerr`.
 - **ESTALE on server restart.** During the restart, directories answer `ESTALE` and recover when the server returns. A file held open across the window may not. The driver reports the condition (`miami_transport_up`, `miami_volume_condition`, `TransportUnavailable` event) and does not remediate in M1.
-- **The directory kind has none of the volume machinery.** No encryption, fencing, expansion or exclusivity; it is internal (decision 62). There is no filesystem-image item (a loop device over a file on the NAS): a volume replaced it. Blobs are the blob store, blobd, a separate project.
 - **Transport options are fixed in code.** The NFSv3 profile (`vers=3,proto=tcp,softerr,timeo=100,retrans=17,nolock,lookupcache=positive,actimeo=30,noacl`) is not configurable per StorageClass.
 - **Old profiles.** A transport mounted by an older option profile is reported as a conflict until it is unmounted by hand.
-- **The `local` transport is retired** (decision 63). The code is removed in a follow-up, and the `miami-local-dir-rwo` example is gone (it lives on in the end-to-end overlay); until then an existing `local` volume still works for the directory kind only, is not deleted by the controller (the directory stays on the node's disk), and does not require its path to be a mount point.
 
 **Volumes**
 

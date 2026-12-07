@@ -495,27 +495,14 @@ func TestLookupErrorIsAllowedUnchanged(t *testing.T) {
 	}
 }
 
-func TestOtherDriversAndKindsAreUnchanged(t *testing.T) {
-	dirParams := map[string]string{"kind": "directory", "transport.kind": "nfs3", "transport.server": "nas.example.com", "transport.export": "/export/data"}
-	dirCtx, err := volume.NewContext(dirParams)
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestOtherDriversAndInapplicableClaimsAreUnchanged(t *testing.T) {
 	for name, setup := range map[string]func(*fakeClaims){
 		"PVC bound to a PV of another driver": func(c *fakeClaims) {
 			c.bind(t, "ns", "data", "pv", params(), gi, gi)
 			c.pvs["pv"].Driver = "other.csi.example.com"
 		},
-		"PV of kind directory": func(c *fakeClaims) {
-			c.pvcs["ns/data"] = &kube.PVC{Namespace: "ns", Name: "data", VolumeName: "pv", Phase: "Bound", RequestBytes: gi}
-			c.pvs["pv"] = &kube.PV{Driver: csi.DriverName, VolumeAttributes: dirCtx.Encode(), CapacityBytes: gi}
-		},
 		"class of another provisioner": func(c *fakeClaims) {
 			c.classes["x"] = &kube.StorageClass{Name: "x", Provisioner: "other.csi.example.com", Parameters: params()}
-			c.pending("ns", "data", "x", gi)
-		},
-		"class of kind directory": func(c *fakeClaims) {
-			c.classes["x"] = &kube.StorageClass{Name: "x", Provisioner: csi.DriverName, Parameters: dirParams}
 			c.pending("ns", "data", "x", gi)
 		},
 		"terminating claim": func(c *fakeClaims) {
@@ -563,9 +550,9 @@ func TestLostPVCIsUnchanged(t *testing.T) {
 	h.outcome("unchanged")
 }
 
-func TestClassParametersRejectedIsUnresolved(t *testing.T) {
+func TestDirectoryClassIsUnresolved(t *testing.T) {
 	h := newHarness(t)
-	h.claims.classes["bad"] = &kube.StorageClass{Name: "bad", Provisioner: csi.DriverName, Parameters: params("no-such-parameter", "x")}
+	h.claims.classes["bad"] = &kube.StorageClass{Name: "bad", Provisioner: csi.DriverName, Parameters: params("kind", "directory")}
 	h.claims.pending("ns", "data", "bad", gi)
 	resp, _ := h.run(rawOf(t, testPod(claimVol("v", "data"))))
 	if len(resp.Patch) != 0 {
@@ -591,7 +578,7 @@ func TestSubdirTemplateClassResolves(t *testing.T) {
 func TestUnusablePVContextIsUnresolved(t *testing.T) {
 	h := newHarness(t)
 	h.claims.bind(t, "ns", "data", "pv", params(), gi, gi)
-	h.claims.pvs["pv"].VolumeAttributes = map[string]string{"miami/kind": "volume"}
+	h.claims.pvs["pv"].VolumeAttributes = map[string]string{"miami/kind": "directory", "miami/transport.kind": "nfs3", "miami/transport.server": "nas.example.com", "miami/transport.export": "/export/data"}
 	h.run(rawOf(t, testPod(claimVol("v", "data"))))
 	if h.met.unresolved != 1 {
 		t.Fatalf("unresolved = %d, want 1", h.met.unresolved)

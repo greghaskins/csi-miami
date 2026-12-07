@@ -18,8 +18,7 @@ import (
 // The miami lock helper between pods. Two pods on the claim run `miami lock
 // run` against one lock directory on the volume and increment a counter,
 // and a pod that dies holding the lock is overtaken after the stale period.
-// On nfs3 the pods are on two nodes, which is two NFS clients with caches of
-// their own; on local both are on one node.
+// The pods mount the RWO volume on one worker.
 //
 // The helper binary comes from the driver image, which has nothing else in
 // it: the image is mounted into the test pod as an image volume (read-only
@@ -103,29 +102,17 @@ done
 
 func TestLockSerializesPodsAndBreaksAStaleLock(t *testing.T) {
 	e := loadEnv(t)
-	for _, variant := range []string{transportNFS3, transportLocal} {
-		runVariant(t, e, variant, func(t *testing.T) {
-			workers := e.workers(t)
-			// nfs3: two nodes. local: the volume is on one node.
-			nodeA, nodeB := workers[0], workers[1]
-			if variant == transportLocal {
-				nodeB = nodeA
-			}
-			n := e.newNamespace(t)
-			image := e.driverImage(t, nodeA)
-			t.Logf("helper from the driver image %s; pods on %s and %s", image, nodeA, nodeB)
-
-			n.createPVC(t, "locks")
-			n.runOnce(t, "locks", nodeA, "echo 0 > /data/counter && sync")
-
-			t.Run("contention", func(t *testing.T) { lockContention(t, n, image, nodeA, nodeB) })
-			t.Run("stale", func(t *testing.T) { lockStale(t, n, image, nodeA, nodeB) })
-		})
-	}
+	node := e.workers(t)[0]
+	n := e.newNamespace(t)
+	image := e.driverImage(t, node)
+	n.createPVC(t, "locks")
+	n.runOnce(t, "locks", node, "echo 0 > /data/counter && sync")
+	t.Run("contention", func(t *testing.T) { lockContention(t, n, image, node) })
+	t.Run("stale", func(t *testing.T) { lockStale(t, n, image, node) })
 }
 
-func lockContention(t *testing.T, n *testNS, image, nodeA, nodeB string) {
-	pods := []struct{ name, node string }{{"pod-a", nodeA}, {"pod-b", nodeB}}
+func lockContention(t *testing.T, n *testNS, image, node string) {
+	pods := []struct{ name, node string }{{"pod-a", node}, {"pod-b", node}}
 	for _, p := range pods {
 		n.createLockPod(t, image, lockPod{
 			Name: p.name, Node: p.node, Script: contenderScript,
@@ -137,7 +124,7 @@ func lockContention(t *testing.T, n *testNS, image, nodeA, nodeB string) {
 	for _, p := range pods {
 		n.waitLog(t, p.name, "the pod waiting at the barrier", func(l string) bool { return strings.Contains(l, "ready") })
 	}
-	n.runOnce(t, "locks", nodeA, "touch /data/go && sync")
+	n.runOnce(t, "locks", node, "touch /data/go && sync")
 	for _, p := range pods {
 		n.waitPodDone(t, p.name)
 		log, _ := n.e.logs(context.Background(), n.Name, p.name)
@@ -145,7 +132,7 @@ func lockContention(t *testing.T, n *testNS, image, nodeA, nodeB string) {
 	}
 
 	want := lockSections * len(pods)
-	out := n.runOnce(t, "locks", nodeA, `echo "count=$(cat /data/counter)"
+	out := n.runOnce(t, "locks", node, `echo "count=$(cat /data/counter)"
 echo "sections=$(ls /data | grep -c '^section-')"
 for h in pod-a pod-b; do echo "$h=$(cat /data/section-* | grep -c "^$h$")"; done
 echo "overlaps=$(ls -a /data | grep -c -e '^overlap-' -e '^inside$')"
@@ -170,8 +157,8 @@ ls -a /data | grep -v -e '^section-' | tr '\n' ' '`)
 	}
 }
 
-func lockStale(t *testing.T, n *testNS, image, nodeA, nodeB string) {
-	n.createLockPod(t, image, lockPod{Name: "holder", Node: nodeA, Script: holderScript})
+func lockStale(t *testing.T, n *testNS, image, node string) {
+	n.createLockPod(t, image, lockPod{Name: "holder", Node: node, Script: holderScript})
 	n.waitLog(t, "holder", "the holder to hold the lock", func(l string) bool { return strings.Contains(l, "holding") })
 
 	// Grace period 0: no time to stop. The shell that is the container's
@@ -187,7 +174,7 @@ func lockStale(t *testing.T, n *testNS, image, nodeA, nodeB string) {
 	t.Log("the holder was deleted with grace period 0 while holding the lock")
 
 	n.createLockPod(t, image, lockPod{
-		Name: "taker", Node: nodeB, Script: takerScript, Env: map[string]string{"HOLDER": "taker"},
+		Name: "taker", Node: node, Script: takerScript, Env: map[string]string{"HOLDER": "taker"},
 	})
 	limit := n.e.Timeout
 	if floor := staleAfter + 3*time.Minute; limit < floor {
@@ -234,7 +221,7 @@ func lockStale(t *testing.T, n *testNS, image, nodeA, nodeB string) {
 	}
 	t.Logf("stale lock broken after %d refusals; the stamp was %ds old before the attempt that took it (period %s)", refusals, age, staleAfter)
 
-	out := n.runOnce(t, "locks", nodeA, `ls -a /data | tr '\n' ' '`)
+	out := n.runOnce(t, "locks", node, `ls -a /data | tr '\n' ' '`)
 	for _, bad := range []string{"db.lock", ".broken", ".probe", ".tmp", ".clock", ".breaking", ".breaking-dead", ".removed"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("the volume still has %q after the break and release: %s", bad, out)

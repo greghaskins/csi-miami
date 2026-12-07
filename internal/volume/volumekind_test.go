@@ -185,29 +185,16 @@ func TestContextRoundTripsVolume(t *testing.T) {
 	}
 }
 
-func TestDecodeRejectsVolumeKeysOnDirectory(t *testing.T) {
+func TestDirectoryKindIsRejected(t *testing.T) {
 	t.Parallel()
-	dir, err := NewContext(nfsParams(nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range volumeKeys {
-		m := dir.Encode()
-		m[k] = "1"
-		if _, err := DecodeContext(m); code(err) != codes.InvalidArgument {
-			t.Errorf("directory with %s: %v, want InvalidArgument", k, err)
-		}
-	}
-	m := dir.Encode()
-	m["miami/nonsense"] = "1"
-	if _, err := DecodeContext(m); code(err) != codes.InvalidArgument {
-		t.Errorf("unknown miami key: %v", err)
-	}
-	// And a directory's encoding carries none of them.
-	for _, k := range volumeKeys {
-		if _, set := dir.Encode()[k]; set {
-			t.Errorf("a directory encodes %s", k)
-		}
+	_, err := NewContext(nfsParams(map[string]string{"kind": "directory"}))
+	wantInvalid(t, err, "must be volume")
+	for _, m := range []map[string]string{
+		{"miami/kind": "directory", "miami/transport.kind": "nfs3", "miami/transport.server": "nas.example.com", "miami/transport.export": "/export/data"},
+		nfsContext(map[string]string{"miami/kind": "directory"}),
+	} {
+		_, err := DecodeContext(m)
+		wantInvalid(t, err, "must be volume")
 	}
 }
 

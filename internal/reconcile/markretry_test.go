@@ -117,7 +117,7 @@ func TestAPublishClearsTheUnstagingStart(t *testing.T) {
 	t.Parallel()
 	e, ci, in := newMarked(t)
 	ci.mu.Lock()
-	ci.src = e.itemDir("a", pvc1)
+	ci.src = e.stage(pvc1)
 	ci.mu.Unlock()
 	e.mkTargetParent("pod1")
 	mustNil(t, "Publish", e.r.Publish(bg, in.VolumeID, intent.Publish{TargetPath: e.target("pod1")}))

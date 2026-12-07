@@ -1,11 +1,8 @@
 package volume
 
 import (
-	"maps"
 	"strings"
 	"testing"
-
-	"github.com/greghaskins/csi-miami/internal/transport"
 )
 
 func TestParseMode(t *testing.T) {
@@ -137,12 +134,13 @@ func TestNewContextMode(t *testing.T) {
 	if c.Mode != "2775" || c.DirMode() != 0o2775 {
 		t.Errorf("Mode = %q, DirMode = %o", c.Mode, c.DirMode())
 	}
+	c = mustSize(t, c)
 	enc := c.Encode()
 	if enc["miami/mode"] != "2775" {
 		t.Errorf("Encode() = %v, want miami/mode 2775", enc)
 	}
 	back, err := DecodeContext(enc)
-	if err != nil || back != c {
+	if err != nil || !back.Equal(c) {
 		t.Errorf("round trip = %+v, %v; want %+v", back, err, c)
 	}
 
@@ -155,14 +153,6 @@ func TestNewContextMode(t *testing.T) {
 	if _, has := plain.Encode()["miami/mode"]; has || plain.Mode != "" || plain.DirMode() != DefaultMode {
 		t.Errorf("no parameter: Encode() = %v, Mode = %q", plain.Encode(), plain.Mode)
 	}
-	want := map[string]string{
-		"miami/kind": "directory", "miami/transport.kind": "nfs3",
-		"miami/transport.server": "nas.example.com", "miami/transport.export": "/export/data",
-	}
-	if got := plain.Encode(); !maps.Equal(got, want) {
-		t.Errorf("Encode() = %v, want %v", got, want)
-	}
-
 	_, err = NewContext(nfsParams(map[string]string{"mode": "0o755"}))
 	wantInvalid(t, err, "mode")
 }
@@ -187,7 +177,8 @@ func TestDecodeContextMode(t *testing.T) {
 
 func TestContextValidateMode(t *testing.T) {
 	t.Parallel()
-	c := Context{Kind: KindDirectory, Transport: transport.Spec{Kind: "local", Path: "/export/data"}, Mode: "2775"}
+	c := storedTestContext()
+	c.Mode = "2775"
 	if err := c.Validate(); err != nil {
 		t.Fatalf("Validate() = %v", err)
 	}

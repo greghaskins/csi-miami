@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# The kind end-to-end tests: exit criteria 1 to 6 of the M1 plan, as the tests
-# of test/e2e, against the driver on a kind cluster of one control plane and
-# two workers. hack/e2e.sh hands over to this script for E2E_MODE=kind.
+# Exercise chunk-backed volumes on a kind cluster with two workers and an
+# NFSv3 server. hack/e2e.sh delegates to this script for E2E_MODE=kind.
 #
-#   E2E_TRANSPORT=local|nfs3 E2E_IMAGE=<ref> hack/e2e-kind.sh
+#   E2E_TRANSPORT=nfs3 E2E_IMAGE=<ref> hack/e2e-kind.sh
 #
 # E2E_SHARD selects a CI partition of the nfs3 suite. The default, all, runs
 # the whole suite. E2E_RUN is a separate filter for focused local runs.
@@ -15,11 +14,9 @@
 # NFS server of hack/nfs-server is started on the docker network the nodes are
 # on and its IPv4 address goes into the overlay; that needs root. The test
 # binary is built, listed (a renamed test or tag must not pass by running
-# nothing), run, and its output checked for a pass of every variant this
-# transport must run. The cluster and the server are removed at the end.
+# nothing), run, and its output checked for a pass of every required test. The cluster and the server are removed at the end.
 #
-# The nfs3 run also runs the tests of the volume kind (exit criteria 1 to 9 of
-# the M2 plan). A volume is ext4 over dm-crypt over an nbd device served by a
+# A volume is ext4 over an optionally encrypted nbd device served by a
 # block server that runs as a systemd unit, and the kind nodes are containers
 # that run systemd and share the runner's kernel, so the runner needs the nbd
 # and dm-crypt modules. They are loaded before the cluster is made, with the
@@ -46,16 +43,13 @@ export CGO_ENABLED=0
 
 transport="${E2E_TRANSPORT:-}"
 image="${E2E_IMAGE:-}"
-case "$transport" in
-  local|nfs3) ;;
-  *)
-    echo "e2e: set E2E_TRANSPORT to local or nfs3 (got '${transport}')" >&2
-    exit 2
-    ;;
-esac
+if [[ "$transport" != nfs3 ]]; then
+  echo "e2e: set E2E_TRANSPORT to nfs3 (got '${transport}')" >&2
+  exit 2
+fi
 shard="${E2E_SHARD:-all}"
-case "$transport/$shard" in
-  */all|nfs3/general|nfs3/handoff|nfs3/outage|nfs3/volume) ;;
+case "$shard" in
+  all|general|handoff|outage|volume) ;;
   *) echo "e2e: unknown shard '$shard' for $transport" >&2; exit 2 ;;
 esac
 if [[ "$shard" != all && -n "${E2E_RUN:-}" ]]; then
@@ -66,7 +60,7 @@ if [ -z "$image" ]; then
   echo "e2e: set E2E_IMAGE to a driver image in the local Docker daemon" >&2
   exit 2
 fi
-if [ "$transport" = nfs3 ] && [ "$(id -u)" -ne 0 ]; then
+if [ "$(id -u)" -ne 0 ]; then
   echo "e2e: the nfs3 transport must run as root (it loads kernel modules); try: sudo -E env \"PATH=\$PATH\" make e2e E2E_MODE=kind E2E_TRANSPORT=nfs3 E2E_IMAGE=..." >&2
   exit 1
 fi
@@ -105,118 +99,89 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ "$transport" = nfs3 ]; then
-  # nbds_max devices exist from the start; the module may already be loaded
-  # with none (the first `modprobe` wins), in which case it is reloaded.
+# nbds_max devices exist from the start; the module may already be loaded
+# with none (the first `modprobe` wins), in which case it is reloaded.
+modprobe nbd nbds_max=16 max_part=0
+if [ ! -e /dev/nbd0 ]; then
+  rmmod nbd
   modprobe nbd nbds_max=16 max_part=0
-  if [ ! -e /dev/nbd0 ]; then
-    rmmod nbd
-    modprobe nbd nbds_max=16 max_part=0
-  fi
-  modprobe dm_crypt
-  # The ciphers of the default class are loaded by the kernel on demand; load
-  # them here so that a missing one fails the run before the cluster exists.
-  modprobe adiantum || true
-  for dev in /dev/nbd0 /dev/mapper/control; do
-    if [ ! -e "$dev" ]; then
-      echo "e2e: $dev does not exist on the runner; the volume tests need the nbd and dm-crypt modules" >&2
-      exit 1
-    fi
-  done
-  for tool in cryptsetup losetup e2fsck mount dmesg; do
-    if ! command -v "$tool" >/dev/null 2>&1; then
-      echo "e2e: $tool not found on the runner (the volume tests use it)" >&2
-      exit 1
-    fi
-  done
-  # The hung-task detector is what the NAS outage test reads: it must be on,
-  # report every stuck task, and check often enough to see one within the
-  # outage. The threshold stays at the kernel's usual 120 seconds.
-  if ! sysctl -w kernel.hung_task_timeout_secs=120 kernel.hung_task_check_interval_secs=10 kernel.hung_task_warnings=-1; then
-    echo "e2e: the runner's kernel has no hung-task detector; the NAS outage test would be blind" >&2
+fi
+modprobe dm_crypt
+# The ciphers of the default class are loaded by the kernel on demand; load
+# them here so that a missing one fails the run before the cluster exists.
+modprobe adiantum || true
+for dev in /dev/nbd0 /dev/mapper/control; do
+  if [ ! -e "$dev" ]; then
+    echo "e2e: $dev does not exist on the runner; the volume tests need the nbd and dm-crypt modules" >&2
     exit 1
   fi
-  go build -o "$kind_work/miami" ./cmd/miami
+done
+for tool in cryptsetup losetup e2fsck mount dmesg; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "e2e: $tool not found on the runner (the volume tests use it)" >&2
+    exit 1
+  fi
+done
+# The hung-task detector is what the NAS outage test reads: it must be on,
+# report every stuck task, and check often enough to see one within the
+# outage. The threshold stays at the kernel's usual 120 seconds.
+if ! sysctl -w kernel.hung_task_timeout_secs=120 kernel.hung_task_check_interval_secs=10 kernel.hung_task_warnings=-1; then
+  echo "e2e: the runner's kernel has no hung-task detector; the NAS outage test would be blind" >&2
+  exit 1
 fi
+go build -o "$kind_work/miami" ./cmd/miami
 
 kind_create
 
-server=""
-if [ "$transport" = nfs3 ]; then
-  # The cluster's nodes are on the network kind made; a server on the default
-  # bridge would not be reachable from them.
-  nfs_started=1
-  server="$(NFS_SERVER_NETWORK=kind hack/nfs-server/run.sh)"
-  echo "e2e: NFS server at $server"
-fi
-# The local transport's path (the example class uses /export/data) is a
-# directory on each node that the overlay mounts into the node plugin.
-for node in $(kind get nodes --name "$cluster"); do
-  docker exec "$node" mkdir -p /export/data
-done
+# Start the server on the same Docker network as the kind nodes.
+nfs_started=1
+server="$(NFS_SERVER_NETWORK=kind hack/nfs-server/run.sh)"
+echo "e2e: NFS server at $server"
 kind_apply "$image" "$server"
 kind_wait
 
 go test -c -tags e2e -o "$kind_work/e2e.test" ./test/e2e
 
-# The tests every transport runs a variant of, and the ones only nfs3 runs.
-# A listing that lacks one means a rename or a build tag would pass by running
-# nothing.
-volume_tests=()
-if [ "$transport" = nfs3 ]; then
-  expected=(
-    TestTwoPodsOnTwoNodesSeeEachOthersWrites
-    TestDeleteRemovesTheDirectory
-    TestNodePluginRestartChangesNothing
-    TestNodeReboot
-    TestMetrics
-    TestNFSServerRestart
-    TestNFSWorkerRouteOutage
-    TestLockSerializesPodsAndBreaksAStaleLock
-  )
-  # The volume kind's tests have no variant subtests: they run for nfs3 only
-  # and skip for local, so a pass of the test itself is the check.
-  volume_tests=(
-    TestVolumeExt4Semantics
-    TestVolumeSurvivesReschedule
-    TestVolumePluginRestart
-    TestVolumeServerKill
-    TestVolumeNodeDaemonSetRoll
-    TestVolumeNASOutageNoHungTask
-    TestVolumeServerKillDuringNASOutage
-    TestVolumeTakeover
-    TestVolumeOrphanDrain
-    TestVolumeNodeRebootReusesCache
-    TestVolumeRestoreDrill
-    TestVolumeExpandOnline
-    TestVolumeGenerationsKeep
-    TestVolumeDiscardReachesTheStore
-    TestCacheCapacityAdvertised
-    TestCacheVAPTypeChecks
-    TestCacheFenced
-    TestCacheCommittedTracksStages
-    TestCacheWebhookUsesPodNamespace
-    TestCacheWebhookRequestsFootprint
-    TestCacheSchedulerHoldsTheLine
-    TestCacheStageCheckRefusesAndRecovers
-    TestCacheStageCheckNeverRefusesExisting
-    TestCacheWebhookFailsOpen
-    TestCachePolicyNegative
-    TestCacheRepatchAfterRemoval
-    TestCacheCertManagerComponent
-  )
-else
-  expected=(
-    TestLocalVolumeOnOneNode
-    TestDeleteRemovesTheDirectory
-    TestNodePluginRestartChangesNothing
-    TestNodeReboot
-    TestMetrics
-    TestLockSerializesPodsAndBreaksAStaleLock
-  )
-fi
+# A renamed test or changed build tag must fail the run instead of silently
+# dropping coverage.
+expected=(
+  TestDeleteRemovesVolumeStore
+  TestNodePluginRestartChangesNothing
+  TestNodeReboot
+  TestMetrics
+  TestNFSServerRestart
+  TestNFSWorkerRouteOutage
+  TestLockSerializesPodsAndBreaksAStaleLock
+  TestVolumeExt4Semantics
+  TestVolumeSurvivesReschedule
+  TestVolumePluginRestart
+  TestVolumeServerKill
+  TestVolumeNodeDaemonSetRoll
+  TestVolumeNASOutageNoHungTask
+  TestVolumeServerKillDuringNASOutage
+  TestVolumeTakeover
+  TestVolumeOrphanDrain
+  TestVolumeNodeRebootReusesCache
+  TestVolumeRestoreDrill
+  TestVolumeExpandOnline
+  TestVolumeGenerationsKeep
+  TestVolumeDiscardReachesTheStore
+  TestCacheCapacityAdvertised
+  TestCacheVAPTypeChecks
+  TestCacheFenced
+  TestCacheCommittedTracksStages
+  TestCacheWebhookUsesPodNamespace
+  TestCacheWebhookRequestsFootprint
+  TestCacheSchedulerHoldsTheLine
+  TestCacheStageCheckRefusesAndRecovers
+  TestCacheStageCheckNeverRefusesExisting
+  TestCacheWebhookFailsOpen
+  TestCachePolicyNegative
+  TestCacheRepatchAfterRemoval
+  TestCacheCertManagerComponent
+)
 listed="$("$kind_work/e2e.test" -test.list '^Test')"
-for name in "${expected[@]}" "${volume_tests[@]}"; do
+for name in "${expected[@]}"; do
   if ! grep -qx "$name" <<<"$listed"; then
     echo "e2e: the e2e build of test/e2e does not list $name" >&2
     exit 1
@@ -225,18 +190,12 @@ done
 
 export MIAMI_E2E_NAMESPACE="$kind_ns"
 export MIAMI_E2E_TIMEOUT="${MIAMI_E2E_TIMEOUT:-150s}"
-export MIAMI_E2E_TRANSPORT="$transport"
 export MIAMI_E2E_KIND_CLUSTER="$cluster"
 export MIAMI_E2E_ARTIFACT_DIR="$artifacts"
 export MIAMI_E2E_REPO="$PWD"
 export MIAMI_E2E_MIAMI="$kind_work/miami"
-if [ "$transport" = nfs3 ]; then
-  export MIAMI_E2E_STORAGE_CLASS="miami-remote-dir-rwx"
-  export MIAMI_E2E_NFS_SERVER="$server"
-  export MIAMI_E2E_NFS_CONTAINER="$NFS_SERVER_NAME"
-else
-  export MIAMI_E2E_STORAGE_CLASS="miami-local-dir-rwo"
-fi
+export MIAMI_E2E_NFS_SERVER="$server"
+export MIAMI_E2E_NFS_CONTAINER="$NFS_SERVER_NAME"
 
 # Assign every compiled top-level test, including newly added tests. Go keeps
 # its normal execution order within the selected group.
@@ -277,15 +236,12 @@ if [ -n "${E2E_RUN:-}" ]; then
   exit 0
 fi
 
-# Require the parent and its transport variant, or the volume criterion itself.
-# The takeover parent can pass with a skipped mode, so check both modes too.
-required=("${expected[@]}" "${volume_tests[@]}")
-for name in "${expected[@]}"; do
-  required+=("${name}/${transport}")
-done
-if [[ "$transport" == nfs3 ]]; then
-  required+=(TestVolumeTakeover/out-of-service-taint TestVolumeTakeover/force-detach-annotation)
-fi
+# A parent can pass with a skipped subtest. Require every takeover mode
+# and both deletion cases to run.
+required=("${expected[@]}"
+  TestVolumeTakeover/out-of-service-taint TestVolumeTakeover/force-detach-annotation
+  TestDeleteRemovesVolumeStore/delete TestDeleteRemovesVolumeStore/delete-after-controller-restart
+  TestLockSerializesPodsAndBreaksAStaleLock/contention TestLockSerializesPodsAndBreaksAStaleLock/stale)
 criteria=0
 for name in "${required[@]}"; do
   parent="${name%%/*}"

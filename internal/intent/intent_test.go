@@ -14,8 +14,9 @@ import (
 func sample(name string) Intent {
 	return Intent{
 		Version:  Version,
-		VolumeID: "directory:" + name,
-		Kind:     volume.KindDirectory,
+		VolumeID: "volume:" + name,
+		Kind:     volume.KindVolume,
+		Volume:   volumeIntent().Volume,
 		Transport: transport.Spec{
 			Kind:   transport.KindNFS3,
 			Server: "192.0.2.10",
@@ -23,7 +24,7 @@ func sample(name string) Intent {
 		},
 		Subdir:     "tenant-a",
 		StagePath:  "/var/lib/kubelet/plugins/example/stage/" + name,
-		AccessMode: "MULTI_NODE_MULTI_WRITER",
+		AccessMode: "SINGLE_NODE_WRITER",
 	}
 }
 
@@ -43,13 +44,11 @@ func TestValidate(t *testing.T) {
 		{"valid sibling targets", func(in *Intent) {
 			in.Publishes = []Publish{{TargetPath: "/pods/a"}, {TargetPath: "/pods/ab"}}
 		}, ""},
-		{"valid local transport", func(in *Intent) {
-			in.Transport = transport.Spec{Kind: transport.KindLocal, Path: "/srv/data"}
-		}, ""},
+		{"local transport", func(in *Intent) { in.Transport = transport.Spec{Kind: transport.KindLocal, Path: "/srv/data"} }, "transport.kind"},
 		{"valid empty subdir", func(in *Intent) { in.Subdir = "" }, ""},
 		{"valid nested subdir", func(in *Intent) { in.Subdir = "tenant-a/team-b" }, ""},
 		{"valid path just under the limit", func(in *Intent) { in.StagePath = justUnder }, ""},
-		{"valid every access mode", func(in *Intent) { in.AccessMode = "SINGLE_NODE_MULTI_WRITER" }, ""},
+		{"valid single-node multi-writer access mode", func(in *Intent) { in.AccessMode = "SINGLE_NODE_MULTI_WRITER" }, ""},
 		{"valid mount flags", func(in *Intent) { in.MountFlags = []string{"ro", "noatime", "nfsvers=3"} }, ""},
 
 		{"version zero", func(in *Intent) { in.Version = 0 }, "version 0"},
@@ -58,9 +57,9 @@ func TestValidate(t *testing.T) {
 		{"volume ID empty", func(in *Intent) { in.VolumeID = "" }, "volumeID"},
 		{"volume ID without colon", func(in *Intent) { in.VolumeID = "pvc-1" }, "volumeID"},
 		{"volume ID without kind", func(in *Intent) { in.VolumeID = ":pvc-1" }, "volumeID"},
-		{"volume ID without name", func(in *Intent) { in.VolumeID = "directory:" }, "volumeID"},
-		{"volume ID with control character", func(in *Intent) { in.VolumeID = "directory:a\nb" }, "volumeID"},
-		{"volume ID too long", func(in *Intent) { in.VolumeID = "directory:" + strings.Repeat("a", 300) }, "too long"},
+		{"volume ID without name", func(in *Intent) { in.VolumeID = "volume:" }, "volumeID"},
+		{"volume ID with control character", func(in *Intent) { in.VolumeID = "volume:a\nb" }, "volumeID"},
+		{"volume ID too long", func(in *Intent) { in.VolumeID = "volume:" + strings.Repeat("a", 300) }, "too long"},
 		{"kind unknown", func(in *Intent) {
 			in.VolumeID = "image:pvc-1"
 			in.Kind = "image"
@@ -78,16 +77,6 @@ func TestValidate(t *testing.T) {
 		{"nfs3 export not clean", func(in *Intent) { in.Transport.Export = "/export//data" }, "transport.export must be a cleaned"},
 		{"nfs3 export dotdot", func(in *Intent) { in.Transport.Export = "/export/../data" }, "transport.export must not contain '..'"},
 		{"nfs3 server with control character", func(in *Intent) { in.Transport.Server = "a\x00b" }, "transport.server contains a control"},
-		{"local without path", func(in *Intent) { in.Transport = transport.Spec{Kind: transport.KindLocal} }, "transport.path is required"},
-		{"local with server", func(in *Intent) {
-			in.Transport = transport.Spec{Kind: transport.KindLocal, Path: "/srv", Server: "h"}
-		}, "transport.server must be empty"},
-		{"local with export", func(in *Intent) {
-			in.Transport = transport.Spec{Kind: transport.KindLocal, Path: "/srv", Export: "/e"}
-		}, "transport.export must be empty"},
-		{"local path with NUL", func(in *Intent) {
-			in.Transport = transport.Spec{Kind: transport.KindLocal, Path: "/srv/\x00"}
-		}, "transport.path contains a control"},
 
 		{"subdir absolute", func(in *Intent) { in.Subdir = "/abs" }, "subdir must be a relative"},
 		{"subdir dotdot", func(in *Intent) { in.Subdir = "a/../b" }, "subdir must not contain '..'"},
@@ -200,19 +189,19 @@ func TestIDAndContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (volume.ID{Kind: volume.KindDirectory, Name: "pvc-1"}); id != want {
+	if want := (volume.ID{Kind: volume.KindVolume, Name: "pvc-1"}); id != want {
 		t.Errorf("ID() = %+v, want %+v", id, want)
 	}
 	if id.String() != in.VolumeID {
 		t.Errorf("ID().String() = %q, want %q", id.String(), in.VolumeID)
 	}
-	wantCtx := volume.Context{Kind: volume.KindDirectory, Transport: in.Transport, Subdir: "tenant-a"}
+	wantCtx := volume.Context{Kind: volume.KindVolume, Transport: in.Transport, Subdir: "tenant-a", Volume: in.Volume}
 	if got := in.Context(); !reflect.DeepEqual(got, wantCtx) {
 		t.Errorf("Context() = %+v, want %+v", got, wantCtx)
 	}
 
 	// ID does not apply the boundary rules of volume.ParseID.
-	in.VolumeID = "directory:odd name~"
+	in.VolumeID = "volume:odd name~"
 	if id, err := in.ID(); err != nil || id.Name != "odd name~" {
 		t.Errorf("ID() = %+v, %v; want the name back without boundary checks", id, err)
 	}
@@ -225,7 +214,7 @@ func TestIDAndContext(t *testing.T) {
 func TestEscape(t *testing.T) {
 	t.Parallel()
 	tests := []struct{ id, want string }{
-		{"directory:pvc-123", "directory%3Apvc-123"},
+		{"volume:pvc-123", "volume%3Apvc-123"},
 		{"plain.name_1-2", "plain.name_1-2"},
 		{"a/b", "a%2Fb"},
 		{"100%", "100%25"},
@@ -263,37 +252,7 @@ func TestUnescapeRejects(t *testing.T) {
 	}
 }
 
-// EnsureItem is an informational field: it round-trips, it is left out of the
-// record when false (so the format of every existing record is unchanged and
-// needs no version bump), and a record without it reads false.
-func TestEnsureItemRoundTrip(t *testing.T) {
-	t.Parallel()
-	in := sample("pvc-00000000-0000-4000-8000-000000000001")
-	raw, err := in.MarshalJSON()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "ensureItem") {
-		t.Errorf("a false flag is in the record: %s", raw)
-	}
-	var back Intent
-	if err := back.UnmarshalJSON(raw); err != nil || back.EnsureItem {
-		t.Fatalf("a record without the flag: %v, %v", back.EnsureItem, err)
-	}
-	in.EnsureItem = true
-	raw, err = in.MarshalJSON()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), `"ensureItem":true`) {
-		t.Errorf("the flag is not in the record: %s", raw)
-	}
-	if err := back.UnmarshalJSON(raw); err != nil || !back.EnsureItem {
-		t.Fatalf("round trip: %v, %v", back.EnsureItem, err)
-	}
-}
-
-// Unstaging is informational like EnsureItem: it round-trips, is absent when
+// Unstaging is informational: it round-trips, is absent when
 // false, and a record without it reads false.
 func TestUnstagingRoundTrip(t *testing.T) {
 	t.Parallel()

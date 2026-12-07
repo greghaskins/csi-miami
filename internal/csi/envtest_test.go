@@ -87,18 +87,18 @@ func TestEnvtestPVPaths(t *testing.T) {
 	root := resolved(t, t.TempDir())
 	logs := &syncBuffer{}
 	ctrl, err := NewController(ControllerOptions{
-		AllowDirectoryKind: true,
-		Root:               root, Mounter: &simMounter{Mounter: &fake.Mounter{}}, PVs: c,
+
+		Root: root, Mounter: &simMounter{Mounter: &fake.Mounter{}}, PVs: c,
 		Log: slog.New(slog.NewTextHandler(logs, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	params := map[string]string{"kind": "directory", "transport.kind": "nfs3", "transport.server": "192.0.2.10", "transport.export": "/export/data"}
+	params := map[string]string{"kind": "volume", "transport.kind": "nfs3", "transport.server": "192.0.2.10", "transport.export": "/export/data"}
 	create := func(name string) *csi.CreateVolumeResponse {
 		t.Helper()
 		resp, err := ctrl.CreateVolume(ctx, &csi.CreateVolumeRequest{
-			Name: name, VolumeCapabilities: rwx(), Parameters: params, AccessibilityRequirements: onNode("node-a"),
+			Name: name, VolumeCapabilities: rwo(), Parameters: params, CapacityRange: &csi.CapacityRange{RequiredBytes: 1 << 30},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -106,7 +106,7 @@ func TestEnvtestPVPaths(t *testing.T) {
 		return resp
 	}
 	delReq := func(name string) *csi.DeleteVolumeRequest {
-		return &csi.DeleteVolumeRequest{VolumeId: "directory:" + name}
+		return &csi.DeleteVolumeRequest{VolumeId: "volume:" + name}
 	}
 
 	t.Run("a 404 for another path is not a missing PV", func(t *testing.T) {
@@ -126,9 +126,9 @@ func TestEnvtestPVPaths(t *testing.T) {
 	})
 
 	t.Run("GetPV finds a PV and reports a missing one as not found", func(t *testing.T) {
-		createPV(t, cfg, apiPV("pvc-00000000-0000-4000-8000-000000000001", "directory:pvc-00000000-0000-4000-8000-000000000001", map[string]string{"miami/kind": "directory"}))
+		createPV(t, cfg, apiPV("pvc-00000000-0000-4000-8000-000000000001", "volume:pvc-00000000-0000-4000-8000-000000000001", map[string]string{"miami/kind": "volume"}))
 		pv, err := c.GetPV(ctx, "pvc-00000000-0000-4000-8000-000000000001")
-		if err != nil || pv.VolumeHandle != "directory:pvc-00000000-0000-4000-8000-000000000001" {
+		if err != nil || pv.VolumeHandle != "volume:pvc-00000000-0000-4000-8000-000000000001" {
 			t.Errorf("GetPV = %v, %v", pv, err)
 		}
 		if _, err := c.GetPV(ctx, "pvc-00000000-0000-4000-8000-0000000000ff"); err == nil || !errors.Is(err, kube.ErrNotFound) {
@@ -171,7 +171,7 @@ func TestEnvtestPVPaths(t *testing.T) {
 	t.Run("a PV whose handle is another volume is Unavailable and nothing is deleted", func(t *testing.T) {
 		const name = "pvc-00000000-0000-4000-8000-000000000004"
 		resp := create(name)
-		createPV(t, cfg, apiPV(name, "directory:pvc-00000000-0000-4000-8000-000000000099", resp.GetVolume().GetVolumeContext()))
+		createPV(t, cfg, apiPV(name, "volume:pvc-00000000-0000-4000-8000-000000000099", resp.GetVolume().GetVolumeContext()))
 		dir := filepath.Join(root, "transports", mountID(), name)
 
 		_, err := ctrl.DeleteVolume(ctx, delReq(name))

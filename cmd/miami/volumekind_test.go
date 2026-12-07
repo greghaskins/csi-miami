@@ -117,23 +117,17 @@ func TestVolumeConfigWithoutACluster(t *testing.T) {
 	}
 }
 
-// wireItems registers both kinds and sets the options the volume kind's timers
-// read.
-func TestWireItems(t *testing.T) {
+func TestWireVolume(t *testing.T) {
 	t.Parallel()
 	cfg := parsedConfig(t, "-generation-interval=2m", "-generation-max-age=30m", "-generation-timeout=3m")
 	opts := reconcile.Options{StatTimeout: time.Second}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	vi, err := wireItems(&opts, cfg, "/r", testDeps(), &fake.Mounter{}, stubEvents{}, stubCluster{}, testSource(cfg), log)
+	vi, err := wireVolume(&opts, cfg, "/r", testDeps(), &fake.Mounter{}, stubEvents{}, stubCluster{}, testSource(cfg), log)
 	if err != nil || vi == nil {
-		t.Fatalf("wireItems = %v, %v", vi, err)
+		t.Fatalf("wireVolume = %v, %v", vi, err)
 	}
-	kinds := map[string]bool{}
-	for _, it := range opts.Items {
-		kinds[string(it.Kind())] = true
-	}
-	if !kinds["directory"] || !kinds["volume"] || len(kinds) != 2 {
-		t.Errorf("kinds = %v", kinds)
+	if len(opts.Items) != 1 || opts.Items[0] != vi {
+		t.Errorf("registered items = %v, want the volume item", opts.Items)
 	}
 	if opts.PVAnnotation == nil {
 		t.Error("PVAnnotation unset")

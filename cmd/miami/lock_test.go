@@ -39,6 +39,9 @@ func TestLockHelperProcess(_ *testing.T) {
 	if mode == "" {
 		return
 	}
+	// Keep the helper alive until its parent signals it. A bare select can
+	// trigger the runtime deadlock detector in a statically linked test binary.
+	const waitForSignal = 10 * time.Minute
 	switch {
 	case strings.HasPrefix(mode, "exit:"):
 		n, _ := strconv.Atoi(strings.TrimPrefix(mode, "exit:"))
@@ -47,7 +50,7 @@ func TestLockHelperProcess(_ *testing.T) {
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 	case mode == "ready-wait":
 		fmt.Println("ready")
-		select {}
+		time.Sleep(waitForSignal)
 	case mode == "ready-term7":
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, syscall.SIGTERM)
@@ -62,11 +65,11 @@ func TestLockHelperProcess(_ *testing.T) {
 			os.Exit(98)
 		}
 		fmt.Printf("pid=%d\nready\n", child.Process.Pid)
-		select {}
+		time.Sleep(waitForSignal)
 	case mode == "ready-ignore-term":
 		signal.Ignore(syscall.SIGTERM)
 		fmt.Println("ready")
-		select {}
+		time.Sleep(waitForSignal)
 	}
 	os.Exit(99)
 }

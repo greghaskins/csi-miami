@@ -19,8 +19,7 @@ import (
 
 // volumeReq is a valid CreateVolume request for a volume of kind volume.
 func (e *env) volumeReq(name string, bytes int64, extra ...string) *csi.CreateVolumeRequest {
-	r := e.createReq(name, append([]string{"kind", "volume"}, extra...)...)
-	r.VolumeCapabilities = []*csi.VolumeCapability{mountCap(csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER)}
+	r := e.createReq(name, extra...)
 	r.CapacityRange = &csi.CapacityRange{RequiredBytes: bytes}
 	return r
 }
@@ -92,14 +91,13 @@ func TestCreateVolumeInvalidArguments(t *testing.T) {
 		{"local transport", func() *csi.CreateVolumeRequest {
 			r := e.volumeReq(nameA, 1<<30)
 			r.Parameters = e.localParams()
-			r.Parameters["kind"] = "volume"
 			return r
 		}()},
 		{"chunk not a power of two", e.volumeReq(nameA, 1<<30, "chunkSize", "5Mi")},
 		{"chunk too small for the size", e.volumeReq(nameA, 1<<40, "chunkSize", "4Mi")},
 		{"multi node mode", func() *csi.CreateVolumeRequest {
 			r := e.volumeReq(nameA, 1<<30)
-			r.VolumeCapabilities = rwx()
+			r.VolumeCapabilities = []*csi.VolumeCapability{mountCap(csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER)}
 			return r
 		}()},
 	}
@@ -125,19 +123,16 @@ func TestVolumeAcceptsSingleNodeModesOnly(t *testing.T) {
 		csi.VolumeCapability_AccessMode_UNKNOWN,
 	}
 	for _, m := range ok {
-		if p := capabilityProblemFor(volume.KindVolume, mountCap(m)); p != "" {
+		if p := capabilityProblem(mountCap(m)); p != "" {
 			t.Errorf("%v: %s", m, p)
 		}
 	}
 	for _, m := range no {
-		if p := capabilityProblemFor(volume.KindVolume, mountCap(m)); p == "" {
+		if p := capabilityProblem(mountCap(m)); p == "" {
 			t.Errorf("%v accepted for a volume", m)
 		}
 	}
-	// The directory kind keeps its wider set.
-	if p := capabilityProblemFor(volume.KindDirectory, mountCap(csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER)); p != "" {
-		t.Errorf("directory: %s", p)
-	}
+
 }
 
 // createdVolume creates a volume of kind volume with its PV registered and
@@ -300,27 +295,24 @@ func fsCapOf(fs string) *csi.VolumeCapability {
 func TestVolumeKindFsType(t *testing.T) {
 	t.Parallel()
 	for _, fs := range []string{"", "ext4"} {
-		if p := capabilityProblemFor(volume.KindVolume, fsCapOf(fs)); p != "" {
+		if p := capabilityProblem(fsCapOf(fs)); p != "" {
 			t.Errorf("fsType %q: %s", fs, p)
 		}
 		// The node RPCs check through singleCapability.
-		if err := singleCapability(volume.KindVolume, fsCapOf(fs)); err != nil {
+		if err := singleCapability(fsCapOf(fs)); err != nil {
 			t.Errorf("node, fsType %q: %v", fs, err)
 		}
 	}
-	p := capabilityProblemFor(volume.KindVolume, fsCapOf("xfs"))
-	if !strings.Contains(p, "xfs") || !strings.Contains(p, "kind volume") || strings.Contains(p, "directory") {
-		t.Errorf("message = %q, want it to name fsType xfs and the volume kind", p)
+	p := capabilityProblem(fsCapOf("xfs"))
+	if !strings.Contains(p, "xfs") || !strings.Contains(p, "ext4") {
+		t.Errorf("message = %q, want it to name fsType xfs and the supported ext4", p)
 	}
-	if err := singleCapability(volume.KindVolume, fsCapOf("xfs")); codeOf(err) != codes.InvalidArgument {
+	if err := singleCapability(fsCapOf("xfs")); codeOf(err) != codes.InvalidArgument {
 		t.Errorf("node, xfs: code = %v, want InvalidArgument", codeOf(err))
-	}
-	if p := capabilityProblemFor(volume.KindDirectory, fsCapOf("ext4")); !strings.Contains(p, "directory volume") {
-		t.Errorf("directory, ext4: message = %q, want a directory volume rejection", p)
 	}
 }
 
-func TestCreateVolumeFsTypeByKind(t *testing.T) {
+func TestCreateVolumeFsType(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	for i, fs := range []string{"", "ext4"} {
@@ -333,37 +325,7 @@ func TestCreateVolumeFsTypeByKind(t *testing.T) {
 	r := e.volumeReq(nameC, 1<<30)
 	r.VolumeCapabilities = []*csi.VolumeCapability{fsCapOf("xfs")}
 	_, err := e.ctrl.CreateVolume(context.Background(), r)
-	if codeOf(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "kind volume") {
-		t.Errorf("volume, xfs: %v, want InvalidArgument naming the volume kind", err)
-	}
-
-	// A directory request with the volume-only capability is rejected once
-	// the kind is known, and a bad parameter is reported before it: nothing
-	// looks at the capabilities until the kind is.
-	d := e.createReq(nameC)
-	d.VolumeCapabilities = []*csi.VolumeCapability{fsCapOf("ext4")}
-	_, err = e.ctrl.CreateVolume(context.Background(), d)
-	if codeOf(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "directory volume") {
-		t.Errorf("directory, ext4: %v, want InvalidArgument naming the directory kind", err)
-	}
-	d.Parameters["typo"] = "x"
-	if _, err = e.ctrl.CreateVolume(context.Background(), d); !strings.Contains(err.Error(), "unknown parameter") {
-		t.Errorf("directory, bad parameter: %v, want the parameter error first", err)
-	}
-}
-
-func TestValidateVolumeCapabilitiesFsTypeByKind(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	for id, want := range map[string]bool{"volume:" + nameA: true, "directory:" + nameA: false} {
-		resp, err := e.ctrl.ValidateVolumeCapabilities(context.Background(), &csi.ValidateVolumeCapabilitiesRequest{
-			VolumeId: id, VolumeCapabilities: []*csi.VolumeCapability{fsCapOf("ext4")},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := resp.GetConfirmed() != nil; got != want {
-			t.Errorf("%s: confirmed = %v, want %v (%s)", id, got, want, resp.GetMessage())
-		}
+	if codeOf(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "ext4") {
+		t.Errorf("volume, xfs: %v, want InvalidArgument naming ext4", err)
 	}
 }

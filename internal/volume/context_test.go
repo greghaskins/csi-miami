@@ -1,7 +1,6 @@
 package volume
 
 import (
-	"maps"
 	"strings"
 	"testing"
 
@@ -12,94 +11,22 @@ func validSpec() transport.Spec {
 	return transport.Spec{Kind: "nfs3", Server: "nas.example.com", Export: "/export/data"}
 }
 
-func TestContextEncode(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		c    Context
-		want map[string]string
-	}{
-		{
-			name: "nfs3",
-			c:    Context{Kind: KindDirectory, Transport: validSpec(), Subdir: "team-a/data"},
-			want: map[string]string{
-				"miami/kind":             "directory",
-				"miami/transport.kind":   "nfs3",
-				"miami/transport.server": "nas.example.com",
-				"miami/transport.export": "/export/data",
-				"miami/subdir":           "team-a/data",
-			},
-		},
-		{
-			name: "local omits the nfs3 keys",
-			c: Context{
-				Kind:      KindDirectory,
-				Transport: transport.Spec{Kind: "local", Path: "/export/data"},
-				Subdir:    "team-a",
-			},
-			want: map[string]string{
-				"miami/kind":           "directory",
-				"miami/transport.kind": "local",
-				"miami/transport.path": "/export/data",
-				"miami/subdir":         "team-a",
-			},
-		},
-		{
-			name: "no prefix omits the subdir",
-			c:    Context{Kind: KindDirectory, Transport: validSpec()},
-			want: map[string]string{
-				"miami/kind":             "directory",
-				"miami/transport.kind":   "nfs3",
-				"miami/transport.server": "nas.example.com",
-				"miami/transport.export": "/export/data",
-			},
-		},
-		{name: "zero value encodes to nothing", c: Context{}, want: map[string]string{}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := tc.c.Encode(); !maps.Equal(got, tc.want) {
-				t.Errorf("Encode() = %v, want %v", got, tc.want)
-			}
-		})
-	}
+func defaultTestParams() *VolumeParams {
+	return &VolumeParams{Encryption: true, Cipher: DefaultCipher, KeySize: DefaultKeySize, Generations: GenerationParams{Interval: DefaultGenerationEvery, MaxAge: DefaultGenerationMaxAge, Keep: DefaultGenerationKeep}}
 }
 
-func TestContextRoundTrip(t *testing.T) {
-	t.Parallel()
-	tests := []Context{
-		{Kind: KindDirectory, Transport: validSpec(), Subdir: "team-a/data"},
-		{Kind: KindDirectory, Transport: validSpec()},
-		{Kind: KindDirectory, Transport: transport.Spec{Kind: "nfs3", Server: "192.0.2.10", Export: "/export/data"}, Subdir: "x"},
-		{Kind: KindDirectory, Transport: transport.Spec{Kind: "local", Path: "/export/data"}, Subdir: "x"},
+func storedTestContext() Context {
+	c := Context{Kind: KindVolume, Transport: validSpec(), Subdir: "team-a/data", Volume: defaultTestParams()}
+	c, err := c.WithSize(1 << 30)
+	if err != nil {
+		panic(err)
 	}
-	for _, c := range tests {
-		t.Run(c.Transport.Canonical()+"|"+c.Subdir, func(t *testing.T) {
-			t.Parallel()
-			if err := c.Validate(); err != nil {
-				t.Fatalf("Validate() = %v", err)
-			}
-			got, err := DecodeContext(c.Encode())
-			if err != nil {
-				t.Fatalf("DecodeContext(Encode()) = %v", err)
-			}
-			if got != c {
-				t.Errorf("round trip = %+v, want %+v", got, c)
-			}
-		})
-	}
+	return c
 }
 
 // nfsContext returns a valid encoded context with overrides applied.
 func nfsContext(overrides map[string]string) map[string]string {
-	m := map[string]string{
-		"miami/kind":             "directory",
-		"miami/transport.kind":   "nfs3",
-		"miami/transport.server": "nas.example.com",
-		"miami/transport.export": "/export/data",
-		"miami/subdir":           "team-a/data",
-	}
+	m := storedTestContext().Encode()
 	for k, v := range overrides {
 		if v == del {
 			delete(m, k)
@@ -112,7 +39,7 @@ func nfsContext(overrides map[string]string) map[string]string {
 
 func TestDecodeContext(t *testing.T) {
 	t.Parallel()
-	nfs := Context{Kind: KindDirectory, Transport: validSpec(), Subdir: "team-a/data"}
+	nfs := storedTestContext()
 	tests := []struct {
 		name    string
 		in      map[string]string
@@ -123,12 +50,12 @@ func TestDecodeContext(t *testing.T) {
 		{
 			name: "subdir may be absent",
 			in:   nfsContext(map[string]string{"miami/subdir": del}),
-			want: Context{Kind: KindDirectory, Transport: validSpec()},
+			want: Context{Kind: KindVolume, Transport: validSpec(), Volume: nfs.Volume},
 		},
 		{
 			name: "subdir may be empty",
 			in:   nfsContext(map[string]string{"miami/subdir": ""}),
-			want: Context{Kind: KindDirectory, Transport: validSpec()},
+			want: Context{Kind: KindVolume, Transport: validSpec(), Volume: nfs.Volume},
 		},
 		{
 			name: "keys without the miami/ prefix are ignored",
@@ -141,7 +68,7 @@ func TestDecodeContext(t *testing.T) {
 		{name: "nil map", in: nil, wantErr: "miami/kind is required"},
 		{name: "missing kind", in: nfsContext(map[string]string{"miami/kind": del}), wantErr: "miami/kind is required"},
 		{name: "empty kind", in: nfsContext(map[string]string{"miami/kind": ""}), wantErr: "miami/kind is required"},
-		{name: "unknown kind", in: nfsContext(map[string]string{"miami/kind": "image"}), wantErr: "miami/kind must be directory"},
+		{name: "unknown kind", in: nfsContext(map[string]string{"miami/kind": "image"}), wantErr: "miami/kind must be volume"},
 		{name: "missing transport kind", in: nfsContext(map[string]string{"miami/transport.kind": del}), wantErr: "miami/transport.kind is required"},
 		{name: "unknown transport kind", in: nfsContext(map[string]string{"miami/transport.kind": "smb"}), wantErr: "transport.kind must be"},
 		{name: "nfs3 missing server", in: nfsContext(map[string]string{"miami/transport.server": del}), wantErr: "transport.server is required"},
@@ -150,8 +77,8 @@ func TestDecodeContext(t *testing.T) {
 		{name: "nfs3 with a path", in: nfsContext(map[string]string{"miami/transport.path": "/x"}), wantErr: "transport.path must be empty"},
 		{
 			name:    "local with a server",
-			in:      map[string]string{"miami/kind": "directory", "miami/transport.kind": "local", "miami/transport.path": "/x", "miami/transport.server": "nas.example.com", "miami/subdir": "a"},
-			wantErr: "transport.server must be empty",
+			in:      nfsContext(map[string]string{"miami/transport.kind": "local", "miami/transport.path": "/x"}),
+			wantErr: "local is not supported",
 		},
 
 		// The node is never more lenient than the controller: a value that
@@ -180,7 +107,7 @@ func TestDecodeContext(t *testing.T) {
 			if err != nil {
 				t.Fatalf("DecodeContext() = %v", err)
 			}
-			if got != tc.want {
+			if !got.Equal(tc.want) {
 				t.Errorf("DecodeContext() = %+v, want %+v", got, tc.want)
 			}
 		})
@@ -240,7 +167,7 @@ func TestDecodeRejectsWhatNewContextRejects(t *testing.T) {
 
 func TestContextValidate(t *testing.T) {
 	t.Parallel()
-	good := Context{Kind: KindDirectory, Transport: transport.Spec{Kind: "local", Path: "/export/data"}, Subdir: "a/b"}
+	good := storedTestContext()
 	if err := good.Validate(); err != nil {
 		t.Fatalf("Validate() = %v", err)
 	}
@@ -256,7 +183,7 @@ func TestContextValidate(t *testing.T) {
 		wantErr string
 	}{
 		{"no kind", func(c *Context) { c.Kind = "" }, "miami/kind"},
-		{"bad transport", func(c *Context) { c.Transport.Path = "" }, "transport.path is required"},
+		{"bad transport", func(c *Context) { c.Transport.Export = "" }, "transport.export is required"},
 		{"subdir not cleaned", func(c *Context) { c.Subdir = "a/" }, "cleaned"},
 		{"subdir absolute", func(c *Context) { c.Subdir = "/a" }, "relative"},
 	}
@@ -272,16 +199,16 @@ func TestContextValidate(t *testing.T) {
 
 func TestMatchesID(t *testing.T) {
 	t.Parallel()
-	c := Context{Kind: KindDirectory, Transport: validSpec()}
-	if err := c.MatchesID(ID{Kind: KindDirectory, Name: PV}); err != nil {
+	c := Context{Kind: KindVolume, Volume: defaultTestParams(), Transport: validSpec()}
+	if err := c.MatchesID(ID{Kind: KindVolume, Name: PV}); err != nil {
 		t.Fatalf("MatchesID() = %v", err)
 	}
-	wantInvalid(t, c.MatchesID(ID{Kind: KindDirectory, Name: ""}), "must not be empty")
+	wantInvalid(t, c.MatchesID(ID{Kind: KindVolume, Name: ""}), "must not be empty")
 	wantInvalid(t, c.MatchesID(ID{Kind: "image", Name: PV}), "kind")
 
 	// A kind both sides know about but that differs.
 	other := Context{Kind: "image", Transport: validSpec()}
-	wantInvalid(t, other.MatchesID(ID{Kind: KindDirectory, Name: PV}), "does not match")
+	wantInvalid(t, other.MatchesID(ID{Kind: KindVolume, Name: PV}), "does not match")
 }
 
 func TestDir(t *testing.T) {
@@ -291,8 +218,8 @@ func TestDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id1 := ID{Kind: KindDirectory, Name: pvUUID1}
-	id2 := ID{Kind: KindDirectory, Name: pvUUID2}
+	id1 := ID{Kind: KindVolume, Name: pvUUID1}
+	id2 := ID{Kind: KindVolume, Name: pvUUID2}
 
 	tests := []struct {
 		name string
@@ -300,9 +227,9 @@ func TestDir(t *testing.T) {
 		id   ID
 		want string
 	}{
-		{"prefix", Context{Kind: KindDirectory, Transport: validSpec(), Subdir: "team-a/data"}, id1, mount + "/team-a/data/" + pvUUID1},
-		{"no prefix", Context{Kind: KindDirectory, Transport: validSpec()}, id1, mount + "/" + pvUUID1},
-		{"other volume, same prefix", Context{Kind: KindDirectory, Transport: validSpec(), Subdir: "team-a/data"}, id2, mount + "/team-a/data/" + pvUUID2},
+		{"prefix", Context{Kind: KindVolume, Volume: defaultTestParams(), Transport: validSpec(), Subdir: "team-a/data"}, id1, mount + "/team-a/data/" + pvUUID1},
+		{"no prefix", Context{Kind: KindVolume, Volume: defaultTestParams(), Transport: validSpec()}, id1, mount + "/" + pvUUID1},
+		{"other volume, same prefix", Context{Kind: KindVolume, Volume: defaultTestParams(), Transport: validSpec(), Subdir: "team-a/data"}, id2, mount + "/team-a/data/" + pvUUID2},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -324,11 +251,11 @@ func TestDir(t *testing.T) {
 		id      ID
 		wantErr string
 	}{
-		{"invalid context", Context{Kind: KindDirectory, Transport: validSpec(), Subdir: "../x"}, root, id1, "'..'"},
-		{"invalid ID", Context{Kind: KindDirectory, Transport: validSpec()}, root, ID{Kind: KindDirectory, Name: "a/b"}, shapeMsg},
+		{"invalid context", Context{Kind: KindVolume, Volume: defaultTestParams(), Transport: validSpec(), Subdir: "../x"}, root, id1, "'..'"},
+		{"invalid ID", Context{Kind: KindVolume, Volume: defaultTestParams(), Transport: validSpec()}, root, ID{Kind: KindVolume, Name: "a/b"}, shapeMsg},
 		{"kind mismatch", Context{Kind: "image", Transport: validSpec()}, root, id1, "miami/kind"},
-		{"relative root", Context{Kind: KindDirectory, Transport: validSpec()}, "var/lib", id1, "transports root"},
-		{"uncleaned root", Context{Kind: KindDirectory, Transport: validSpec()}, root + "/", id1, "transports root"},
+		{"relative root", Context{Kind: KindVolume, Volume: defaultTestParams(), Transport: validSpec()}, "var/lib", id1, "transports root"},
+		{"uncleaned root", Context{Kind: KindVolume, Volume: defaultTestParams(), Transport: validSpec()}, root + "/", id1, "transports root"},
 	}
 	for _, tc := range errTests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -361,7 +288,7 @@ func TestDirIsUniquePerVolume(t *testing.T) {
 	}
 	dir := func(t *testing.T, c Context, name string) string {
 		t.Helper()
-		d, err := c.Dir(root, ID{Kind: KindDirectory, Name: name})
+		d, err := c.Dir(root, ID{Kind: KindVolume, Name: name})
 		if err != nil {
 			t.Fatalf("Dir() = %v", err)
 		}

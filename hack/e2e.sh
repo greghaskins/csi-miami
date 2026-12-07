@@ -41,10 +41,6 @@ esac
 transport="${E2E_TRANSPORT:-}"
 case "$transport" in
   nfs3) ;;
-  local)
-    echo "e2e: the local transport has no e2e variant yet (it arrives with the kubelet-driven tests); its smoke test, 'make smoke', covers it" >&2
-    exit 2
-    ;;
   "")
     echo "e2e: set E2E_TRANSPORT, for example: sudo -E make e2e E2E_TRANSPORT=nfs3" >&2
     exit 2

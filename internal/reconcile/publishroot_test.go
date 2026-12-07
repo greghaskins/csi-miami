@@ -44,8 +44,7 @@ func stageRootIntent(e *env) intent.Intent {
 		StagePath:  e.stage(pvc1),
 		AccessMode: "SINGLE_NODE_WRITER",
 	}
-	in.Volume = &volume.VolumeParams{ChunkSize: 1 << 20, CacheSize: 8 << 20, Size: 8 << 20, Encryption: true, Cipher: "xchacha12,aes-adiantum-plain64", KeySize: 256,
-		Generations: volume.GenerationParams{Interval: 5 * time.Minute, MaxAge: time.Hour, Keep: 3}}
+	in.Volume = stageParams()
 	return in
 }
 
@@ -98,4 +97,9 @@ func TestPublishRefusesASourceOutsideTheItemsRoot(t *testing.T) {
 	if _, ok := e.sim.table().At(e.target("pod1")); ok {
 		t.Error("something is mounted at the target")
 	}
+}
+
+func stageParams() *volume.VolumeParams {
+	return &volume.VolumeParams{ChunkSize: 1 << 20, CacheSize: 8 << 20, Size: 8 << 20, Encryption: true, Cipher: "xchacha12,aes-adiantum-plain64", KeySize: 256,
+		Generations: volume.GenerationParams{Interval: 5 * time.Minute, MaxAge: time.Hour, Keep: 3}}
 }

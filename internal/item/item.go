@@ -22,8 +22,7 @@ type Observed struct {
 	Mounts observe.Table
 
 	// Prereq is the node's prerequisite report of this pass, the zero report
-	// (nothing missing) when no probe is configured. Only the volume kind
-	// reads it.
+	// (nothing missing) when no probe is configured.
 	Prereq prereq.Report
 
 	// Keys are the encryption keys of the stage or publish request this pass
@@ -42,67 +41,34 @@ type Keys struct {
 	PreviousKey []byte
 }
 
-// Item makes one kind of volume real between its transport and its publish
-// targets.
-//
-// The reconciler owns the layers on either side: it has the transport mounted
-// before it calls Converge, and it makes the publish binds after Converge
-// succeeds, each a bind of the directory PublishSource returns. An Item owns
-// what lies between: that the volume's thing exists inside the transport and,
-// if the kind needs one, a mount at the stage path. A directory needs none: the
-// NFS client reports "/" as the root of every mount of an export, so a bind of
-// a subdirectory at the stage path would look to kubelet's reference check
-// like a mount of the transport itself, and the stage could never be
-// unstaged. A directory item therefore makes nothing at the stage path, and
-// its publishes are binds of the directory in the transport. An image item
-// (M2) attaches a loop device and mounts a file system at the stage path, and
-// its publishes are binds of that.
+// Item manages the staged filesystem between mounting the backing transport
+// and bind-mounting the filesystem into a pod.
 type Item interface {
 	// Kind is the volume kind the Item handles.
 	Kind() volume.Kind
 
-	// Converge takes one idempotent step toward the volume's thing existing
-	// in its transport and, if the kind needs one, being mounted at the stage
-	// path, and returns nil when it is. It changes nothing that is already
-	// right, and it never stacks a mount over another or removes a mount it
-	// did not make: a mount at the stage path of a kind that makes none, or a
-	// foreign one at the stage path of a kind that does, is ErrStageConflict.
-	// Every call that can hang runs under a deadline, and a timeout wraps
-	// mount.ErrTimeout.
+	// Converge brings the volume up to its stage mount idempotently. A
+	// foreign mount at the stage path is ErrStageConflict. Operations run
+	// under a deadline and a timeout wraps mount.ErrTimeout.
 	Converge(ctx context.Context, in intent.Intent, obs Observed) error
 
-	// PublishSource is the directory each publish target is a bind of: for a
-	// directory item the volume's directory in the transport, for an image
-	// item its stage path. It decides from the intent alone and touches
-	// nothing.
+	// PublishSource returns the stage path to bind into each pod.
 	PublishSource(in intent.Intent) (string, error)
 
-	// PublishRoot is the directory PublishSource lies beneath, and the root
-	// the publish bind is resolved beneath (Mounter.Bind): the source is
-	// opened relative to it with no symlink, mount point or ".." able to lead
-	// out. For a directory item it is the transport's mount point; for a
-	// volume item it is the stage path, the mount that is the source itself. It
-	// is never empty: there is no host-wide resolution of a publish source. It
-	// decides from the intent alone and touches nothing.
+	// PublishRoot returns the root for resolving PublishSource in Mounter.Bind.
+	// The volume's stage mount is its own root.
 	PublishRoot(in intent.Intent) (string, error)
 
-	// Teardown undoes Converge: afterwards nothing the Item made is mounted at
-	// the stage path, and what the Item made below it is gone. It is a no-op
-	// when there is nothing to undo, and it never detaches lazily, so a busy
-	// stage is an error for the caller to retry. It does not touch the
-	// transport and does not depend on it being reachable.
+	// Teardown finishes the volume's final generation and removes the stage
+	// mount and its block device. A busy mount or unfinished upload is retried.
 	Teardown(ctx context.Context, in intent.Intent, obs Observed) error
 }
 
 var (
-	// ErrItemMissing is returned when the volume's directory (or file) is not
-	// in the transport and the node does not create it: the controller does
-	// for nfs3. For a local transport the node creates the directory at first
-	// stage (decision 23). It wraps fs.ErrNotExist.
+	// ErrItemMissing wraps fs.ErrNotExist when the backing directory is missing.
 	ErrItemMissing = fmt.Errorf("the volume's item does not exist in its transport: %w", fs.ErrNotExist)
 
-	// ErrItemNotDirectory is returned when a directory item's path exists and
-	// is something else.
+	// ErrItemNotDirectory signals that the backing path is not a directory.
 	ErrItemNotDirectory = errors.New("the volume's item path in its transport is not a directory")
 
 	// ErrTransportUnavailable is returned when the item cannot be looked at
@@ -113,10 +79,7 @@ var (
 	// pass looks again. The error it wraps says which.
 	ErrTransportUnavailable = errors.New("the transport is unavailable")
 
-	// ErrStageConflict is returned when the stage path holds a mount that is
-	// not this volume's: for a directory volume, any mount at all, since the
-	// driver makes none there, and kubelet's reference check would see it.
-	// It wraps mount.ErrConflict. Nothing is changed.
+	// ErrStageConflict wraps mount.ErrConflict for a foreign mount at the stage path.
 	ErrStageConflict = fmt.Errorf("the stage path is mounted from something else: %w", mount.ErrConflict)
 )
 

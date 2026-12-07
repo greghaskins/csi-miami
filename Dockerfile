@@ -59,7 +59,7 @@ FROM scratch
 # package to this repository in the registry.
 LABEL org.opencontainers.image.source="https://github.com/greghaskins/csi-miami" \
       org.opencontainers.image.licenses="GPL-3.0-only" \
-      org.opencontainers.image.description="csi-miami: a Kubernetes CSI driver for directory volumes on NFSv3 and local transports"
+      org.opencontainers.image.description="csi-miami: a Kubernetes CSI driver for chunk-backed NBD volumes on NFSv3"
 COPY --from=tools /closure/ /
 COPY --from=build /miami /miami
 ENTRYPOINT ["/miami"]

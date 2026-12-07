@@ -1,6 +1,6 @@
 // Command miami is the csi-miami driver: one binary with a subcommand per
 // role. The controller and the node serve CSI (controller.go, node.go); lock
-// is the helper that serializes writers to a directory item (lock.go); restore
+// is the helper that serializes writers on a shared NFS export (lock.go); restore
 // and import move a volume's image out of and into its chunk store (restore.go,
 // import.go).
 package main

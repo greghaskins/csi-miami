@@ -4,11 +4,9 @@
 // on this node into the intent store (Stage, Publish, Unpublish, Unstage) and
 // wait for the loop to make it so. One goroutine, Run, reads the intents and
 // the kernel's mount table and drives the second toward the first, one
-// idempotent step per layer: the transport mounted on the host, the item
-// (for a directory, that the volume's directory exists and nothing is mounted
-// at the stage path), and a bind of the item's publish source (for a
-// directory, the volume's directory in the transport) at each publish
-// target. It does this once at start,
+// layer at a time. The loop mounts the NFS export, stages ext4 on the
+// chunk-backed volume and bind-mounts that filesystem at each publish
+// target. It runs at startup,
 // on every request and on a timer, so a plugin restart changes nothing the
 // kernel reports, a reboot is repaired on the first pass, and a mount that
 // someone removed is restored.

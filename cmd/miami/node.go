@@ -278,8 +278,7 @@ func serveNodeWith(ctx context.Context, cfg nodeConfig, m mount.Mounter, events 
 		opts.Events = events
 	}
 	opts.CacheDir, opts.BinDir, opts.SystemdSocket = cfg.cacheDir, cfg.binDir, cfg.systemdSocket
-	// The prerequisites of the volume kind are probed now and on every pass;
-	// a node without them still serves directory volumes.
+	// Probe prerequisites at startup so capability metrics are immediately available.
 	probe := newProber(prereq.Options{SystemdSocket: cfg.systemdSocket, CacheDir: cfg.cacheDir}, cacheLayoutErr(cfg), reg, log)
 	opts.Prereq = probe
 	probe(ctx)
@@ -288,7 +287,7 @@ func serveNodeWith(ctx context.Context, cfg nodeConfig, m mount.Mounter, events 
 	// One Source for the stage check and the advertisement loop, so they never
 	// disagree about the budget.
 	cacheSrc := cachecap.NewSource(cfg.cache, cfg.cacheDir, cachecap.RealFSStat)
-	volItem, err := wireItems(&opts, cfg, tRoot, deps, m, events, cluster, cacheSrc, log)
+	volItem, err := wireVolume(&opts, cfg, tRoot, deps, m, events, cluster, cacheSrc, log)
 	if err != nil {
 		return err
 	}

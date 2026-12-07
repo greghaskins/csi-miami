@@ -2,18 +2,6 @@
 # example StorageClasses, and the driver image loaded into the kind nodes and
 # never pulled.
 #
-# The directory kind is internal (decision 62): the controller refuses to
-# provision it unless started with --allow-directory-kind. The suite still
-# provisions directory volumes, because blobd and M3 build on that code, so
-# this overlay turns the kind on and carries its two classes
-# (miami-remote-dir-rwx, miami-local-dir-rwo). Deployments do neither.
-#
-# The node plugin also gets the host's /export, so that the example local
-# StorageClass (transport.path /export/data) has a host directory the plugin
-# can see: the plugin binds the transport's path from inside its own container,
-# so a local transport's path must be mounted into it. A real deployment adds
-# the mounts its own paths need. The harness makes /export/data on each node.
-#
 # Two values vary per run, and the harness sets both with
 # hack/e2e-overlay.sh, which writes a throwaway kustomization that uses this
 # directory as its base:
@@ -28,15 +16,12 @@
 #   image       the driver image reference (name:tag or name@digest); it
 #               replaces the `images:` entry below.
 #   nfs server  the IPv4 address of the NFS server container; it replaces
-#               transport.server of StorageClass miami-remote-dir-rwx (the RFC 5737
-#               placeholder below when not given).
+#               transport.server in both example StorageClasses.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../base
   - ../../examples
-  - miami-remote-dir-rwx.yaml
-  - miami-local-dir-rwo.yaml
 images:
   - name: ghcr.io/greghaskins/csi-miami
     newName: ghcr.io/greghaskins/csi-miami
@@ -66,26 +51,6 @@ patches:
             containers:
               - name: miami
                 imagePullPolicy: IfNotPresent
-  - patch: |-
-      apiVersion: apps/v1
-      kind: DaemonSet
-      metadata:
-        name: miami-node
-        namespace: miami-system
-      spec:
-        template:
-          spec:
-            containers:
-              - name: miami
-                volumeMounts:
-                  - name: local-export
-                    mountPath: /export
-                    mountPropagation: HostToContainer
-            volumes:
-              - name: local-export
-                hostPath:
-                  path: /export
-                  type: DirectoryOrCreate
   - target:
       kind: DaemonSet
       name: miami-node
@@ -109,10 +74,3 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: --reconcile-interval=5s
-  - target:
-      kind: Deployment
-      name: miami-controller
-    patch: |-
-      - op: add
-        path: /spec/template/spec/containers/0/args/-
-        value: --allow-directory-kind
