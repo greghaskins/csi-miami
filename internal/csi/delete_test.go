@@ -81,7 +81,7 @@ func TestDeleteVolumeInputs(t *testing.T) {
 	if _, err := e.ctrl.DeleteVolume(context.Background(), deleteReq("")); codeOf(err) != codes.InvalidArgument {
 		t.Errorf("empty ID: code = %v, want InvalidArgument", codeOf(err))
 	}
-	for _, id := range []string{"fake-vol-id", "image:" + nameA, "volume:", "volume:a/b", "directory:" + nameA, "volume:.."} {
+	for _, id := range []string{"fake-vol-id", "image:" + nameA, "volume:", "volume:a/b", "directory:bogus", "volume:.."} {
 		if _, err := e.ctrl.DeleteVolume(context.Background(), deleteReq(id)); err != nil {
 			t.Errorf("ID %q that is not ours: %v, want success", id, err)
 		}
@@ -91,6 +91,25 @@ func TestDeleteVolumeInputs(t *testing.T) {
 	}
 	if !strings.Contains(e.logs.String(), "unsupported volume ID") {
 		t.Errorf("an ID that is not ours was not logged: %s", e.logs.String())
+	}
+}
+
+func TestDeleteVolumeRetiredDirectoryKeepsFiles(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	handle := "directory:" + nameA
+	file := filepath.Join(e.mountDir(), "team", nameA, "data")
+	writeFile(t, file, "keep")
+	if _, err := e.ctrl.DeleteVolume(context.Background(), deleteReq(handle)); err != nil {
+		t.Fatal(err)
+	}
+	mustExist(t, file)
+	if got := e.pvs.Calls(); len(got) != 0 {
+		t.Errorf("retired handle triggered PV reads: %v", got)
+	}
+	logs := e.logs.String()
+	if !strings.Contains(logs, "retired directory volume") || !strings.Contains(logs, handle) || !strings.Contains(logs, "miami/subdir") {
+		t.Errorf("warning lacks the legacy volume or location guidance: %s", logs)
 	}
 }
 

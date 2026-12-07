@@ -31,9 +31,8 @@ import (
 // The request carries only the volume ID, so the transport and subdirectory
 // come from the PV of that name, read through kube.PVReader:
 //
-//   - A volume ID that does not parse is one this driver could not have
-//     issued: nothing of ours can be at it, so the answer is success, and the
-//     request is logged. Nothing is deleted.
+//   - A retired directory handle or malformed ID is logged and acknowledged.
+//     Any backing files are left in place.
 //
 //   - No PV of that name: success, logged at warning. From Kubernetes 1.31 the
 //     PV outlives DeleteVolume, so on those clusters this means the volume was
@@ -54,9 +53,13 @@ func (c *Controller) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequ
 	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "volume ID is required")
 	}
-	id, err := parseVolumeID(req.GetVolumeId())
+	id, err := volume.ParseID(req.GetVolumeId())
 	if err != nil {
-		c.log.Warn("delete of an unsupported volume ID; nothing deleted", "volume_id", req.GetVolumeId())
+		if errors.Is(err, volume.ErrDirectoryRetired) {
+			c.log.Warn("delete of a retired directory volume leaves its files in place. Locate them using the old PV's miami/transport.export or miami/transport.path, miami/subdir and PV name", "volume_id", req.GetVolumeId())
+		} else {
+			c.log.Warn("delete of an unsupported volume ID; nothing deleted", "volume_id", req.GetVolumeId())
+		}
 		return &csi.DeleteVolumeResponse{}, nil
 	}
 

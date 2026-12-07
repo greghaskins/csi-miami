@@ -83,6 +83,9 @@ func ParseParameters(params map[string]string) (Params, error) {
 			PVCName:      params[paramPVCName],
 		},
 	}
+	if p.Kind == "directory" {
+		return Params{}, invalid("the directory volume kind was retired. Set kind to volume to provision a chunk-backed NBD volume")
+	}
 	if !p.Kind.Valid() {
 		return Params{}, invalid("parameter " + ParamKind + " must be volume")
 	}

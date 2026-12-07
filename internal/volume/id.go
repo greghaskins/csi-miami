@@ -13,6 +13,9 @@ type Kind string
 // KindVolume is a chunk-backed block volume kept on a remote transport.
 const KindVolume Kind = "volume"
 
+// ErrDirectoryRetired identifies a handle issued by the former directory backend.
+var ErrDirectoryRetired = invalid("the directory volume kind was retired. Use CSI Miami v0.1.2 to migrate the files and unstage the old volume")
+
 const (
 	// maxNameLen is the room reserved for a volume name, in bytes, when
 	// sizing a subdir. Provisioner-generated names use 40 bytes.
@@ -50,6 +53,9 @@ func (id ID) String() string {
 // Validate reports whether the ID is well formed. The error carries the
 // gRPC code InvalidArgument.
 func (id ID) Validate() error {
+	if id.Kind == "directory" && IsPVName(id.Name) {
+		return ErrDirectoryRetired
+	}
 	if !id.Kind.Valid() {
 		return invalid("volume ID kind must be volume")
 	}

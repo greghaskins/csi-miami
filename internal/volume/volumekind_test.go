@@ -188,7 +188,7 @@ func TestContextRoundTripsVolume(t *testing.T) {
 func TestDirectoryKindIsRejected(t *testing.T) {
 	t.Parallel()
 	_, err := NewContext(nfsParams(map[string]string{"kind": "directory"}))
-	wantInvalid(t, err, "must be volume")
+	wantInvalid(t, err, "directory volume kind was retired")
 	for _, m := range []map[string]string{
 		{"miami/kind": "directory", "miami/transport.kind": "nfs3", "miami/transport.server": "nas.example.com", "miami/transport.export": "/export/data"},
 		nfsContext(map[string]string{"miami/kind": "directory"}),

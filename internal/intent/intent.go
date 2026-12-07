@@ -160,6 +160,9 @@ func (in Intent) Validate() error {
 	if err != nil {
 		return err
 	}
+	if in.Kind == "directory" && kind == "directory" {
+		return errors.New("the directory volume kind was retired. Use CSI Miami v0.1.2 to unstage it. Remove this record manually only after the volume and its mounts are gone")
+	}
 	if !in.Kind.Valid() {
 		return errors.New("kind is not a known kind")
 	}

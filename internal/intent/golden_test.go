@@ -43,6 +43,9 @@ func TestLegacyDirectoryRecordsArePreserved(t *testing.T) {
 			if len(loaded.Failures) != 1 || loaded.Failures[0].VolumeID != id || len(loaded.Intents) != 1 || loaded.Intents[volumeIntent().VolumeID].Volume == nil {
 				t.Fatalf("Load = %+v", loaded)
 			}
+			if err := loaded.Failures[0].Err; !strings.Contains(err.Error(), "Use CSI Miami v0.1.2 to unstage") {
+				t.Errorf("legacy record lacks recovery instructions: %v", err)
+			}
 			got, err := os.ReadFile(file) //nolint:gosec // file in test store
 			if err != nil || string(got) != string(b) {
 				t.Fatalf("legacy record changed: %v", err)

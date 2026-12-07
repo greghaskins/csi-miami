@@ -177,9 +177,17 @@ func requireID(s string) (volume.ID, error) {
 	if s == "" {
 		return volume.ID{}, invalidf("volume_id is required")
 	}
+	return volume.ParseID(s)
+}
+
+// parseStagedID reports NotFound for RPCs that look up an existing stage.
+func parseStagedID(s string) (volume.ID, error) {
 	id, err := volume.ParseID(s)
+	if errors.Is(err, volume.ErrDirectoryRetired) {
+		return volume.ID{}, status.Error(codes.NotFound, status.Convert(err).Message())
+	}
 	if err != nil {
-		return volume.ID{}, err
+		return volume.ID{}, status.Errorf(codes.NotFound, "volume %q is not staged on this node", s)
 	}
 	return id, nil
 }
@@ -348,9 +356,9 @@ func (n *Node) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolume
 		return nil, invalidf("volume_capability is required")
 	}
 	// An ID this driver could not have issued names no staged volume.
-	id, err := volume.ParseID(req.GetVolumeId())
+	id, err := parseStagedID(req.GetVolumeId())
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "volume %q is not staged on this node", req.GetVolumeId())
+		return nil, err
 	}
 	if err := singleCapability(capability); err != nil {
 		return nil, err
@@ -428,17 +436,16 @@ func (n *Node) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVolumeSta
 	if req.GetVolumePath() == "" {
 		return nil, invalidf("volume_path is required")
 	}
-	notFound := status.Errorf(codes.NotFound, "volume %q is not staged on this node, or has no such path", req.GetVolumeId())
-	id, err := volume.ParseID(req.GetVolumeId())
+	id, err := parseStagedID(req.GetVolumeId())
 	if err != nil {
-		return nil, notFound
+		return nil, err
 	}
 	rec, ok, err := n.rec.Get(id.String())
 	if err != nil {
 		return nil, nodeStatus(fmt.Errorf("%w: reading the record of %s: %w", reconcile.ErrIntentsUnknown, id, err))
 	}
 	if !ok || !hasPath(rec, req.GetVolumePath()) {
-		return nil, notFound
+		return nil, status.Errorf(codes.NotFound, "volume %q is not staged on this node, or has no such path", req.GetVolumeId())
 	}
 
 	sctx, cancel := context.WithTimeout(ctx, n.deadline)
@@ -498,9 +505,9 @@ func (n *Node) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVolumeRe
 	if req.GetVolumeId() == "" {
 		return nil, invalidf("volume_id is required")
 	}
-	id, err := volume.ParseID(req.GetVolumeId())
+	id, err := parseStagedID(req.GetVolumeId())
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "volume %q is not staged on this node", req.GetVolumeId())
+		return nil, err
 	}
 	if err := cleanAbs("volume_path", req.GetVolumePath()); err != nil {
 		return nil, err

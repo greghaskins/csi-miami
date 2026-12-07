@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -251,6 +252,20 @@ func TestNodeStageValidation(t *testing.T) {
 				t.Errorf("the reconciler was called: %v", rec.calls)
 			}
 		})
+	}
+}
+
+func TestNodeRetiredDirectoryReportsRecovery(t *testing.T) {
+	t.Parallel()
+	n := newTestNode(t, &fakeRec{}, nil)
+	handle := "directory:" + nameA
+	_, err := n.NodeUnpublishVolume(context.Background(), &csi.NodeUnpublishVolumeRequest{VolumeId: handle, TargetPath: "/target"})
+	if codeOf(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "v0.1.2") {
+		t.Fatalf("Unpublish = %v, want InvalidArgument and recovery instructions", err)
+	}
+	_, err = n.NodeGetVolumeStats(context.Background(), &csi.NodeGetVolumeStatsRequest{VolumeId: handle, VolumePath: "/target"})
+	if codeOf(err) != codes.NotFound || !strings.Contains(err.Error(), "v0.1.2") {
+		t.Fatalf("GetVolumeStats = %v, want NotFound and recovery instructions", err)
 	}
 }
 
