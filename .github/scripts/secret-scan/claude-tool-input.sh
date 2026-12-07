@@ -35,7 +35,7 @@ case "$tool" in
 esac
 # Only now, for a GitHub-publishing call: a missing config blocks the call.
 if ! (. "$(dirname "${BASH_SOURCE[0]}")/env.sh") 2>/dev/null || ! command -v gitleaks >/dev/null; then
-  echo "secret-scan: gitleaks and GITLEAKS_CONFIG_TOML (or its _B64 form) are required before publishing to GitHub" >&2
+  echo "secret-scan: gitleaks and its config (GITLEAKS_CONFIG, GITLEAKS_CONFIG_TOML or its _B64 form) are required before publishing to GitHub" >&2
   exit 2
 fi
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"

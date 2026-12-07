@@ -17,8 +17,8 @@ Done once by the repository owner; the session checks, never assumes.
 1. Repository secret `GITLEAKS_CONFIG_TOML` holds the gitleaks config. The
    `secret-scan` job fails closed without it, so no PR is green until it
    exists.
-2. The agent environment exports `GITLEAKS_CONFIG_TOML` or its `_B64`
-   form. First command of any session, from the checkout:
+2. The agent environment exports `GITLEAKS_CONFIG` (a path to the file),
+   `GITLEAKS_CONFIG_TOML` or its `_B64` form. First command of any session, from the checkout:
    `.github/scripts/secret-scan/require-config.sh` must exit 0 and print nothing.
    Subagents inherit the same environment, and git hooks live in the
    shared `.git` directory, so every worktree is covered once the variable
