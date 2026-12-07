@@ -269,6 +269,45 @@ func TestPutVerifiesAndIsIdempotent(t *testing.T) {
 	}
 }
 
+type readFunc func([]byte) (int, error)
+
+func (read readFunc) Read(p []byte) (int, error) { return read(p) }
+
+func TestPutPreservesChunkInstalledDuringUpload(t *testing.T) {
+	t.Parallel()
+	s := openStore(t)
+	data := make([]byte, mib)
+	h := Sum(data)
+	var first fs.FileInfo
+	r := bytes.NewReader(data)
+	// Put has already checked that the chunk is missing when it starts
+	// reading. Install the same chunk before Put can publish its temp file.
+	source := readFunc(func(p []byte) (int, error) {
+		if first == nil {
+			if err := s.EnsureZero(t.Context(), mib); err != nil {
+				return 0, err
+			}
+			var err error
+			first, err = os.Stat(s.ChunkPath(h))
+			if err != nil {
+				return 0, err
+			}
+		}
+		return r.Read(p)
+	})
+	if err := s.Put(t.Context(), h, source, mib); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(s.ChunkPath(h))
+	if err != nil || !os.SameFile(first, after) {
+		t.Fatalf("Put replaced the first writer's chunk: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(s.ChunkPath(h)))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected just the installed chunk, got %v, %v", entries, err)
+	}
+}
+
 func TestGetDetectsCorruptChunk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
