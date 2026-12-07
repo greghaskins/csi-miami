@@ -11,11 +11,17 @@
 # path over the others. With none set, the script stops too: gitleaks would
 # otherwise fall back to its default rules silently.
 if [[ -n "${GITLEAKS_CONFIG:-}" ]]; then
-  if [[ ! -f "$GITLEAKS_CONFIG" || ! -r "$GITLEAKS_CONFIG" || ! -s "$GITLEAKS_CONFIG" ]]; then
-    echo "secret-scan: GITLEAKS_CONFIG is set but is not a readable, non-empty file; the gitleaks config is required (README, Development)" >&2
+  if [[ ! -f "$GITLEAKS_CONFIG" || ! -r "$GITLEAKS_CONFIG" ]]; then
+    echo "secret-scan: GITLEAKS_CONFIG is set but is not a readable file; the gitleaks config is required (README, Development)" >&2
     exit 1
   fi
+  # Deliberately replaces any GITLEAKS_CONFIG_TOML from the environment:
+  # gitleaks reads the file, so the file's text is what the scripts inspect.
   GITLEAKS_CONFIG_TOML=$(<"$GITLEAKS_CONFIG")
+  if [[ -z "${GITLEAKS_CONFIG_TOML//[[:space:]]/}" ]]; then
+    echo "secret-scan: GITLEAKS_CONFIG names an empty file; the gitleaks config is required (README, Development)" >&2
+    exit 1
+  fi
   export GITLEAKS_CONFIG_TOML
 elif [[ -z "${GITLEAKS_CONFIG_TOML:-}" && -n "${GITLEAKS_CONFIG_TOML_B64:-}" ]]; then
   GITLEAKS_CONFIG_TOML=$(printf '%s' "$GITLEAKS_CONFIG_TOML_B64" | base64 -d 2>/dev/null) || GITLEAKS_CONFIG_TOML=""
