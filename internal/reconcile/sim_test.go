@@ -336,3 +336,17 @@ func (s *sim) stackBind(source, target string) {
 	}))
 	s.nextID++
 }
+
+// Mount records a simulated NFS mount using the option names reported by Linux.
+func (s *sim) Mount(ctx context.Context, source, target, fstype string, flags uintptr, data string) error {
+	if err := s.Mounter.Mount(ctx, source, target, fstype, flags, data); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	parent, _ := s.tbl.Resolve(target)
+	m := observe.Mount{ID: s.nextID, ParentID: parent.ID, Minor: s.nextID, Root: "/", MountPoint: target, FSType: fstype, Source: source, Options: []string{"rw", "nosuid", "nodev", "noatime"}, SuperOptions: []string{"rw", "vers=3", "proto=tcp", "softerr", "timeo=100", "retrans=17", "nolock", "local_lock=all", "lookupcache=pos", "acregmin=30", "acregmax=30", "acdirmax=30", "noacl"}}
+	s.nextID++
+	s.set(append(s.tbl, m))
+	return nil
+}

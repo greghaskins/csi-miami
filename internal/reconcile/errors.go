@@ -152,21 +152,13 @@ var (
 	// unmounted or mounted on account of it, and the next pass retries.
 	ErrTransportUnavailable = item.ErrTransportUnavailable
 
-	// ErrStageConflict is returned when the stage path holds a mount that is
-	// not the volume's: for a directory volume any mount, since the driver
-	// makes none there. It wraps mount.ErrConflict. Nothing is changed.
+	// ErrStageConflict reports a foreign mount at the stage path.
 	ErrStageConflict = item.ErrStageConflict
 
-	// ErrPublishConflict is returned when a publish target holds a mount that
-	// is not a bind of the volume's publish source (for a directory, its
-	// directory in the transport). It wraps mount.ErrConflict.
-	// Nothing is changed.
+	// ErrPublishConflict reports a target occupied by a different mount.
 	ErrPublishConflict = fmt.Errorf("the publish target is mounted from something else: %w", mount.ErrConflict)
 
-	// ErrItemMissing is returned when the volume's directory does not exist in
-	// its transport and the transport is nfs3: the controller creates those, the
-	// node does not. (For a local transport the node creates the directory at
-	// first stage.) It wraps fs.ErrNotExist.
+	// ErrItemMissing reports a missing backing directory on the NFS store.
 	ErrItemMissing = item.ErrItemMissing
 
 	// ErrItemNotDirectory is returned when the volume's path in its transport
@@ -246,10 +238,7 @@ var (
 	// sound). It wraps the error that says which.
 	ErrInvalidRequest = errors.New("the request is not valid")
 
-	// ErrNoOpenat2 is returned when the kernel has no openat2(2), which the
-	// creation of a local volume's directory needs, and so does every bind of
-	// a volume's directory (a publish, and the local transport's own). It is
-	// item.ErrNoOpenat2.
+	// ErrNoOpenat2 reports that the kernel lacks secure bind-source resolution.
 	ErrNoOpenat2 = item.ErrNoOpenat2
 
 	// ErrObserve is returned when the mount table cannot be read (it is

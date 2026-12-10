@@ -17,13 +17,10 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 )
 
-// The environment hack/e2e.sh sets. All of it is required except the NFS
-// values, which are required only for the nfs3 transport.
+// The cluster and NFS server that hack/e2e-kind.sh sets up.
 const (
 	envKubeconfig   = "KUBECONFIG"
 	envNamespace    = "MIAMI_E2E_NAMESPACE"
-	envTransport    = "MIAMI_E2E_TRANSPORT"
-	envStorageClass = "MIAMI_E2E_STORAGE_CLASS"
 	envCluster      = "MIAMI_E2E_KIND_CLUSTER"
 	envArtifactDir  = "MIAMI_E2E_ARTIFACT_DIR"
 	envNFSServer    = "MIAMI_E2E_NFS_SERVER"
@@ -40,23 +37,17 @@ const pollEvery = 2 * time.Second
 
 var timeoutFlag = flag.Duration("e2e.timeout", 0, "deadline of each wait (default "+defaultTimeout.String()+", or "+envTimeout+")")
 
-// Transport kinds, as the StorageClasses name them.
-const (
-	transportLocal = "local"
-	transportNFS3  = "nfs3"
-)
+const transportNFS3 = "nfs3"
 
 // env is what the run is for: the cluster, the driver, the transport under
 // test and where to put artifacts.
 type env struct {
 	Kubeconfig   string
 	DriverNS     string
-	Transport    string // transportLocal or transportNFS3
-	StorageClass string
 	Cluster      string
 	ArtifactDir  string
-	NFSServer    string // nfs3 only
-	NFSContainer string // nfs3 only: the NFS server container's name
+	NFSServer    string
+	NFSContainer string // the NFS server container's name
 	Timeout      time.Duration
 
 	Config *rest.Config
@@ -90,22 +81,14 @@ func readEnv() (*env, error) {
 		return v
 	}
 	e := &env{
-		Kubeconfig:   need(envKubeconfig),
-		DriverNS:     need(envNamespace),
-		Transport:    need(envTransport),
-		StorageClass: need(envStorageClass),
-		Cluster:      need(envCluster),
-		ArtifactDir:  need(envArtifactDir),
-		Timeout:      defaultTimeout,
+		Kubeconfig:  need(envKubeconfig),
+		DriverNS:    need(envNamespace),
+		Cluster:     need(envCluster),
+		ArtifactDir: need(envArtifactDir),
+		Timeout:     defaultTimeout,
 	}
-	switch e.Transport {
-	case transportNFS3:
-		e.NFSServer = need(envNFSServer)
-		e.NFSContainer = need(envNFSContainer)
-	case transportLocal, "":
-	default:
-		problems = append(problems, fmt.Sprintf("%s is %q, want %s or %s", envTransport, e.Transport, transportLocal, transportNFS3))
-	}
+	e.NFSServer = need(envNFSServer)
+	e.NFSContainer = need(envNFSContainer)
 	if v := os.Getenv(envTimeout); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil || d <= 0 {
@@ -135,19 +118,6 @@ func readEnv() (*env, error) {
 		return nil, err
 	}
 	return e, nil
-}
-
-// runVariant runs fn as the subtest named variant when the run is for that
-// transport. A criterion that does not apply to the transport of the run
-// runs nothing and says so; it is not skipped, because the script requires
-// the variants it expects to have passed.
-func runVariant(t *testing.T, e *env, variant string, fn func(t *testing.T)) {
-	t.Helper()
-	if e.Transport != variant {
-		t.Logf("the %s variant is not for this run, which is for %s", variant, e.Transport)
-		return
-	}
-	t.Run(variant, fn)
 }
 
 // poll calls check every pollEvery until it reports done or the deadline

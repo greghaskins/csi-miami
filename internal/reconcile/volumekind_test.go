@@ -16,7 +16,7 @@ import (
 	"github.com/greghaskins/csi-miami/internal/volume"
 )
 
-// keyItem stands in for the directory kind and records what the reconciler
+// keyItem stands in for the volume item and records what the reconciler
 // hands its Converge, copied at call time because the reconciler wipes the
 // keys when the request is finished.
 type keyItem struct {
@@ -26,7 +26,7 @@ type keyItem struct {
 	missing []string
 }
 
-func (k *keyItem) Kind() volume.Kind                              { return volume.KindDirectory }
+func (k *keyItem) Kind() volume.Kind                              { return volume.KindVolume }
 func (k *keyItem) PublishSource(in intent.Intent) (string, error) { return in.StagePath, nil }
 func (k *keyItem) PublishRoot(in intent.Intent) (string, error)   { return in.StagePath, nil }
 func (k *keyItem) Teardown(context.Context, intent.Intent, item.Observed) error {
@@ -162,7 +162,7 @@ type countItem struct {
 	src      string // the publish source, when a test publishes
 }
 
-func (c *countItem) Kind() volume.Kind { return volume.KindDirectory }
+func (c *countItem) Kind() volume.Kind { return volume.KindVolume }
 func (c *countItem) PublishSource(in intent.Intent) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -376,7 +376,7 @@ func TestPublishClearsTheUnstagingMark(t *testing.T) {
 	t.Parallel()
 	e, ci, in := newMarked(t)
 	ci.mu.Lock()
-	ci.src = e.itemDir("a", pvc1)
+	ci.src = e.stage(pvc1)
 	ci.mu.Unlock()
 	e.mkTargetParent("pod1")
 	mustNil(t, "Publish", e.r.Publish(bg, in.VolumeID, intent.Publish{TargetPath: e.target("pod1")}))

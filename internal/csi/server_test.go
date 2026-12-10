@@ -257,7 +257,7 @@ func TestListenReplacesAStaleSocketAndRefusesAnythingElse(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Listen(); err != nil {
-		t.Errorf("Listen in a new directory: %v", err)
+		t.Errorf("Listen in a new volume: %v", err)
 	}
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	cancel2()
@@ -325,10 +325,10 @@ func TestLoggingInterceptorLogsTheVolumeIDAndNothingElse(t *testing.T) {
 	if _, err := cc.CreateVolume(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cc.DeleteVolume(ctx, &csi.DeleteVolumeRequest{VolumeId: "directory:" + nameB}); err != nil {
+	if _, err := cc.DeleteVolume(ctx, &csi.DeleteVolumeRequest{VolumeId: "volume:" + nameB}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cc.ControllerPublishVolume(ctx, &csi.ControllerPublishVolumeRequest{VolumeId: "bogus", NodeId: "n", VolumeCapability: rwx()[0]}); status.Code(err) != codes.NotFound {
+	if _, err := cc.ControllerPublishVolume(ctx, &csi.ControllerPublishVolumeRequest{VolumeId: "bogus", NodeId: "n", VolumeCapability: rwo()[0]}); status.Code(err) != codes.NotFound {
 		t.Fatalf("publish: %v", err)
 	}
 	// Quiet calls are not logged at info.
@@ -344,7 +344,7 @@ func TestLoggingInterceptorLogsTheVolumeIDAndNothingElse(t *testing.T) {
 	}
 	for _, want := range []string{
 		`method=/csi.v1.Controller/CreateVolume code=OK`, "volume_id=" + nameA,
-		`method=/csi.v1.Controller/DeleteVolume`, "volume_id=directory:" + nameB,
+		`method=/csi.v1.Controller/DeleteVolume`, "volume_id=volume:" + nameB,
 		`level=WARN msg="rpc failed" method=/csi.v1.Controller/ControllerPublishVolume code=NotFound`,
 	} {
 		if !strings.Contains(out, want) {
@@ -436,8 +436,8 @@ func TestFailuresCarryNoPathsOrAddresses(t *testing.T) {
 	e := newEnv(t)
 	logs := &syncBuffer{}
 	ctrl, err := NewController(ControllerOptions{
-		AllowDirectoryKind: true,
-		Root:               e.root, Mounter: e.mounter, PVs: e.pvs,
+
+		Root: e.root, Mounter: e.mounter, PVs: e.pvs,
 		Log: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
 	})
 	if err != nil {
@@ -454,11 +454,11 @@ func TestFailuresCarryNoPathsOrAddresses(t *testing.T) {
 	// The transport cannot be mounted, and the error says where.
 	e.mounter.FailOp(fake.OpMount, e.mountDir(), fmt.Errorf("mount 192.0.2.10:/export/data on %s: %w", e.mountDir(), &os.PathError{Op: "mkdir", Path: e.mountDir(), Err: syscall.EIO}))
 	_, createErr := cc.CreateVolume(ctx, &csi.CreateVolumeRequest{
-		Name: nameA, VolumeCapabilities: rwx(), Parameters: e.params(),
+		Name: nameA, VolumeCapabilities: rwo(), Parameters: e.params(), CapacityRange: &csi.CapacityRange{RequiredBytes: 1 << 30},
 	})
 	// The PV cannot be read, and the error says where the API server is.
 	e.pvs.FailOn(nameB, fmt.Errorf(`Get "https://198.51.100.9:6443/api/v1/persistentvolumes/%s": dial tcp 198.51.100.9:6443: connect: refused`, nameB))
-	_, deleteErr := cc.DeleteVolume(ctx, &csi.DeleteVolumeRequest{VolumeId: "directory:" + nameB})
+	_, deleteErr := cc.DeleteVolume(ctx, &csi.DeleteVolumeRequest{VolumeId: "volume:" + nameB})
 
 	for name, err := range map[string]error{"create": createErr, "delete": deleteErr} {
 		if codeOf(err) != codes.Unavailable {

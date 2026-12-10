@@ -1,5 +1,4 @@
-// Package lock is the mutual exclusion that directory items document:
-// a lock any number of nodes can take on a shared NFSv3 export, built from
+// Package lock provides a lock any number of nodes can take on a shared NFSv3 export, built from
 // the two operations that are atomic on the server, and from nothing else.
 // flock and fcntl locks are node-local on a nolock transport and are not the
 // contract (brief section 4.8).

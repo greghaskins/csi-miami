@@ -15,9 +15,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -121,34 +119,11 @@ func (n *testNS) cleanup(t *testing.T) {
 	}
 }
 
-// accessMode is the mode a claim asks for: a local volume is bound to one
-// node, an NFS directory is shared.
-func (e *env) accessMode() corev1.PersistentVolumeAccessMode {
-	if e.Transport == transportNFS3 {
-		return corev1.ReadWriteMany
-	}
-	return corev1.ReadWriteOnce
-}
-
-// createPVC makes a claim on the class under test.
+// createPVC uses a small plaintext volume so several pods can mount it on one
+// worker within the test cluster's per-pod cache accounting.
 func (n *testNS) createPVC(t *testing.T, name string) {
 	t.Helper()
-	class := n.e.StorageClass
-	ctx, cancel := n.e.withDeadline()
-	defer cancel()
-	_, err := n.e.Client.CoreV1().PersistentVolumeClaims(n.Name).Create(ctx, &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: corev1.PersistentVolumeClaimSpec{
-			StorageClassName: &class,
-			AccessModes:      []corev1.PersistentVolumeAccessMode{n.e.accessMode()},
-			Resources: corev1.VolumeResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
-			},
-		},
-	}, metav1.CreateOptions{})
-	if err != nil {
-		t.Fatalf("creating PVC %s/%s: %v", n.Name, name, err)
-	}
+	n.createVolumePVC(t, volumeClassPlain, name, "64Mi")
 }
 
 // waitPVCBound waits for the claim to bind and returns it with its volume.
@@ -184,16 +159,8 @@ type volumeInfo struct {
 	Context volume.Context
 }
 
-// volumeOf waits for the claim to bind and decodes its volume's handle and
-// attributes with the driver's own parsers. The handle must be a directory
-// volume named like the PV, which is a provisioner name (pvc-<uuid>).
-func (n *testNS) volumeOf(t *testing.T, claim string) volumeInfo {
-	t.Helper()
-	return n.volumeOfKind(t, claim, volume.KindDirectory, n.e.Transport)
-}
-
-// volumeOfKind is volumeOf for a volume of a given kind on a given transport.
-func (n *testNS) volumeOfKind(t *testing.T, claim string, kind volume.Kind, transport string) volumeInfo {
+// volumeVol waits for the PVC and validates the driver's volume handle and context.
+func (n *testNS) volumeVol(t *testing.T, claim string) volumeInfo {
 	t.Helper()
 	_, pv := n.waitPVCBound(t, claim)
 	if pv.Spec.CSI == nil {
@@ -204,8 +171,8 @@ func (n *testNS) volumeOfKind(t *testing.T, claim string, kind volume.Kind, tran
 	if err != nil {
 		t.Fatalf("PV %s: volumeHandle %q does not parse: %v", pv.Name, handle, err)
 	}
-	if id.Kind != kind {
-		t.Errorf("PV %s: volume kind %q, want %q", pv.Name, id.Kind, kind)
+	if id.Kind != volume.KindVolume {
+		t.Errorf("PV %s: volume kind %q, want %q", pv.Name, id.Kind, volume.KindVolume)
 	}
 	if id.Name != pv.Name || !volume.IsPVName(id.Name) {
 		t.Errorf("PV %s: volume name %q, want the PV's own pvc-<uuid> name", pv.Name, id.Name)
@@ -217,20 +184,15 @@ func (n *testNS) volumeOfKind(t *testing.T, claim string, kind volume.Kind, tran
 	if err := vc.MatchesID(id); err != nil {
 		t.Errorf("PV %s: the volume context does not match its ID: %v", pv.Name, err)
 	}
-	if got := string(vc.Transport.Kind); got != transport {
-		t.Errorf("PV %s: transport kind %q, want %q", pv.Name, got, transport)
+	if got := string(vc.Transport.Kind); got != transportNFS3 {
+		t.Errorf("PV %s: transport kind %q, want %q", pv.Name, got, transportNFS3)
 	}
 	return volumeInfo{PV: pv.Name, Handle: handle, ID: id, Context: vc}
 }
 
-// itemDir is the volume's directory in its transport: on the export for nfs3
-// (as the NFS server container sees it), on the node for local.
+// itemDir is the backing store as seen by the NFS server container.
 func (v volumeInfo) itemDir() string {
-	root := v.Context.Transport.Export
-	if v.Context.Transport.Path != "" {
-		root = v.Context.Transport.Path
-	}
-	return joinPath(root, v.Context.Subdir, v.ID.Name)
+	return joinPath(v.Context.Transport.Export, v.Context.Subdir, v.ID.Name)
 }
 
 func joinPath(parts ...string) string {
@@ -625,16 +587,4 @@ func (e *env) restartController(t *testing.T) {
 func deploymentState(d *appsv1.Deployment) string {
 	return fmt.Sprintf("deployment generation %d observed %d, replicas %d updated %d available %d",
 		d.Generation, d.Status.ObservedGeneration, d.Status.Replicas, d.Status.UpdatedReplicas, d.Status.AvailableReplicas)
-}
-
-// storageClass returns the class under test.
-func (e *env) storageClass(t *testing.T) *storagev1.StorageClass {
-	t.Helper()
-	ctx, cancel := e.withDeadline()
-	defer cancel()
-	sc, err := e.Client.StorageV1().StorageClasses().Get(ctx, e.StorageClass, metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("reading StorageClass %s: %v", e.StorageClass, err)
-	}
-	return sc
 }

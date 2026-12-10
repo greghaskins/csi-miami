@@ -17,7 +17,6 @@ import (
 	kubefake "github.com/greghaskins/csi-miami/internal/kube/fake"
 	"github.com/greghaskins/csi-miami/internal/mount"
 	"github.com/greghaskins/csi-miami/internal/mount/fake"
-	"github.com/greghaskins/csi-miami/internal/volume"
 )
 
 func TestNewControllerErrors(t *testing.T) {
@@ -98,7 +97,7 @@ func TestCreateVolumeInvalidArgument(t *testing.T) {
 		AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
 	}
 	withFS := mountCap(csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER)
-	withFS.GetMount().FsType = "ext4"
+	withFS.GetMount().FsType = "xfs"
 	noType := &csi.VolumeCapability{AccessMode: &csi.VolumeCapability_AccessMode{Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER}}
 	noMode := &csi.VolumeCapability{AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{}}}
 
@@ -122,7 +121,7 @@ func TestCreateVolumeInvalidArgument(t *testing.T) {
 			r.VolumeCapabilities = []*csi.VolumeCapability{mountCap(csi.VolumeCapability_AccessMode_SINGLE_NODE_READER_ONLY)}
 		}, codes.InvalidArgument, "SINGLE_NODE_READER_ONLY"},
 		{"one bad capability among good ones", func(_ *env, r *csi.CreateVolumeRequest) {
-			r.VolumeCapabilities = append(rwx(), withFS)
+			r.VolumeCapabilities = append(rwo(), withFS)
 		}, codes.InvalidArgument, "fsType"},
 		{"content source", func(_ *env, r *csi.CreateVolumeRequest) {
 			r.VolumeContentSource = &csi.VolumeContentSource{}
@@ -145,15 +144,7 @@ func TestCreateVolumeInvalidArgument(t *testing.T) {
 		{"required above limit", func(_ *env, r *csi.CreateVolumeRequest) {
 			r.CapacityRange = &csi.CapacityRange{RequiredBytes: 10, LimitBytes: 5}
 		}, codes.OutOfRange, "limit"},
-		{"local without topology", func(e *env, r *csi.CreateVolumeRequest) {
-			r.Parameters, r.AccessibilityRequirements = e.localParams(), nil
-		}, codes.InvalidArgument, "WaitForFirstConsumer"},
-		{"local with topology of no node", func(e *env, r *csi.CreateVolumeRequest) {
-			r.Parameters = e.localParams()
-			r.AccessibilityRequirements = &csi.TopologyRequirement{
-				Preferred: []*csi.Topology{{Segments: map[string]string{"other/key": "x"}}},
-			}
-		}, codes.InvalidArgument, "WaitForFirstConsumer"},
+		{"legacy directory kind", func(_ *env, r *csi.CreateVolumeRequest) { r.Parameters["kind"] = "directory" }, codes.InvalidArgument, "kind"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -184,8 +175,6 @@ func TestCreateVolumeAcceptsEveryAcceptedAccessMode(t *testing.T) {
 	modes := []csi.VolumeCapability_AccessMode_Mode{
 		csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
 		csi.VolumeCapability_AccessMode_SINGLE_NODE_MULTI_WRITER,
-		csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER,
-		csi.VolumeCapability_AccessMode_MULTI_NODE_READER_ONLY,
 	}
 	for _, m := range modes {
 		t.Run(m.String(), func(t *testing.T) {
@@ -210,18 +199,15 @@ func TestCreateVolumeNFS3(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := resp.GetVolume()
-	if v.GetVolumeId() != "directory:"+nameA {
+	if v.GetVolumeId() != "volume:"+nameA {
 		t.Errorf("volume ID = %q", v.GetVolumeId())
 	}
 	if v.GetCapacityBytes() != 1<<30 {
 		t.Errorf("capacity = %d, want the required bytes echoed", v.GetCapacityBytes())
 	}
 	wantCtx := map[string]string{
-		"miami/kind": "directory", "miami/transport.kind": "nfs3",
+		"miami/kind": "volume", "miami/transport.kind": "nfs3",
 		"miami/transport.server": "192.0.2.10", "miami/transport.export": "/export/data",
-	}
-	if len(v.GetVolumeContext()) != len(wantCtx) {
-		t.Errorf("volume context = %v, want %v", v.GetVolumeContext(), wantCtx)
 	}
 	for k, want := range wantCtx {
 		if got := v.GetVolumeContext()[k]; got != want {
@@ -249,93 +235,6 @@ func TestCreateVolumeNFS3(t *testing.T) {
 	}
 	if len(mounted) != 1 || mounted[0].Source != "192.0.2.10:/export/data" || mounted[0].FSType != "nfs" || mounted[0].Target != e.mountDir() {
 		t.Errorf("mount calls = %+v, want one nfs mount of 192.0.2.10:/export/data on %s", mounted, e.mountDir())
-	}
-}
-
-// The controller makes nothing for a local transport: the directory is on the
-// disk of the node the volume is for (decision 23). No mount, no directory
-// anywhere, and the host path need not even exist here.
-func TestCreateVolumeLocalTouchesNothing(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	if err := os.Remove(e.host); err != nil { // not even there, as in the scratch image
-		t.Fatal(err)
-	}
-	req := e.createReq(nameA)
-	req.Parameters = e.localParams()
-	req.CapacityRange = &csi.CapacityRange{RequiredBytes: 1 << 20}
-	resp, err := e.ctrl.CreateVolume(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	v := resp.GetVolume()
-	if v.GetVolumeId() != "directory:"+nameA || v.GetCapacityBytes() != 1<<20 {
-		t.Errorf("volume = %+v", v)
-	}
-	wantCtx := map[string]string{"miami/kind": "directory", "miami/transport.kind": "local", "miami/transport.path": e.host}
-	for k, want := range wantCtx {
-		if got := v.GetVolumeContext()[k]; got != want {
-			t.Errorf("volume context[%s] = %q, want %q", k, got, want)
-		}
-	}
-	if topo := v.GetAccessibleTopology(); len(topo) != 1 || topo[0].GetSegments()[TopologyKeyNode] != "node-a" || len(topo[0].GetSegments()) != 1 {
-		t.Errorf("topology = %v, want one segment %s=node-a", topo, TopologyKeyNode)
-	}
-	if calls := e.mounter.Calls(); len(calls) != 0 {
-		t.Errorf("the mounter was called: %v", calls)
-	}
-	mustNotExist(t, filepath.Join(e.root, "transports"))
-	mustNotExist(t, e.host)
-
-	// Repeated, it is the same; with other parameters it is AlreadyExists.
-	if _, err := e.ctrl.CreateVolume(context.Background(), req); err != nil {
-		t.Errorf("repeat: %v", err)
-	}
-	req2 := e.createReq(nameA)
-	req2.Parameters = e.localParams()
-	req2.Parameters["subdir"] = "other"
-	req2.CapacityRange = req.CapacityRange
-	if _, err := e.ctrl.CreateVolume(context.Background(), req2); codeOf(err) != codes.AlreadyExists {
-		t.Errorf("other subdir: code = %v, want AlreadyExists", codeOf(err))
-	}
-}
-
-func TestCreateVolumeNoCapacityStaysZero(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	resp := e.create(nameA)
-	if resp.GetVolume().GetCapacityBytes() != 0 {
-		t.Errorf("capacity = %d, want 0", resp.GetVolume().GetCapacityBytes())
-	}
-}
-
-func TestCreateVolumeTopologyChoice(t *testing.T) {
-	t.Parallel()
-	seg := func(n string) *csi.Topology { return &csi.Topology{Segments: map[string]string{TopologyKeyNode: n}} }
-	tests := []struct {
-		name string
-		req  *csi.TopologyRequirement
-		want string
-	}{
-		{"first preferred", &csi.TopologyRequirement{Preferred: []*csi.Topology{seg("p1"), seg("p2")}, Requisite: []*csi.Topology{seg("r1")}}, "p1"},
-		{"requisite when no preferred", &csi.TopologyRequirement{Requisite: []*csi.Topology{seg("r1"), seg("r2")}}, "r1"},
-		{"skips an entry without the key", &csi.TopologyRequirement{Preferred: []*csi.Topology{{Segments: map[string]string{"x": "y"}}, seg("p2")}}, "p2"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			e := newEnv(t)
-			req := e.createReq(nameA)
-			req.Parameters = e.localParams()
-			req.AccessibilityRequirements = tt.req
-			resp, err := e.ctrl.CreateVolume(context.Background(), req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := resp.GetVolume().GetAccessibleTopology()[0].GetSegments()[TopologyKeyNode]; got != tt.want {
-				t.Errorf("node = %q, want %q", got, tt.want)
-			}
-		})
 	}
 }
 
@@ -480,7 +379,7 @@ func TestCreateVolumeRepeatedNameWithOtherParameters(t *testing.T) {
 	}{
 		{"other subdir", func(r *csi.CreateVolumeRequest) { r.Parameters["subdir"] = "other" }},
 		{"other export", func(r *csi.CreateVolumeRequest) { r.Parameters["transport.export"] = "/export/other" }},
-		{"other capacity", func(r *csi.CreateVolumeRequest) { r.CapacityRange = &csi.CapacityRange{RequiredBytes: 2048} }},
+		{"other capacity", func(r *csi.CreateVolumeRequest) { r.CapacityRange = &csi.CapacityRange{RequiredBytes: 8 << 20} }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -576,7 +475,7 @@ func TestOperationsOnOneVolumeDoNotOverlap(t *testing.T) {
 	if _, err := e.ctrl.CreateVolume(context.Background(), e.createReq(nameA)); codeOf(err) != codes.Aborted {
 		t.Errorf("create while busy: code = %v, want Aborted", codeOf(err))
 	}
-	if _, err := e.ctrl.DeleteVolume(context.Background(), &csi.DeleteVolumeRequest{VolumeId: "directory:" + nameA}); codeOf(err) != codes.Aborted {
+	if _, err := e.ctrl.DeleteVolume(context.Background(), &csi.DeleteVolumeRequest{VolumeId: "volume:" + nameA}); codeOf(err) != codes.Aborted {
 		t.Errorf("delete while busy: code = %v, want Aborted", codeOf(err))
 	}
 	// Another volume is not held up.
@@ -613,7 +512,7 @@ func TestValidateVolumeCapabilities(t *testing.T) {
 	e := newEnv(t)
 	withFS := mountCap(csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER)
 	withFS.GetMount().FsType = "xfs"
-	id := "directory:" + nameA
+	id := "volume:" + nameA
 
 	tests := []struct {
 		name      string
@@ -622,12 +521,12 @@ func TestValidateVolumeCapabilities(t *testing.T) {
 		confirmed bool
 		message   string
 	}{
-		{"no ID", &csi.ValidateVolumeCapabilitiesRequest{VolumeCapabilities: rwx()}, codes.InvalidArgument, false, ""},
+		{"no ID", &csi.ValidateVolumeCapabilitiesRequest{VolumeCapabilities: rwo()}, codes.InvalidArgument, false, ""},
 		{"no capabilities", &csi.ValidateVolumeCapabilitiesRequest{VolumeId: id}, codes.InvalidArgument, false, ""},
-		{"an ID that is not ours", &csi.ValidateVolumeCapabilitiesRequest{VolumeId: "fake-vol-id", VolumeCapabilities: rwx()}, codes.NotFound, false, ""},
-		{"accepted", &csi.ValidateVolumeCapabilitiesRequest{VolumeId: id, VolumeCapabilities: rwx()}, codes.OK, true, ""},
+		{"an ID that is not ours", &csi.ValidateVolumeCapabilitiesRequest{VolumeId: "fake-vol-id", VolumeCapabilities: rwo()}, codes.NotFound, false, ""},
+		{"accepted", &csi.ValidateVolumeCapabilitiesRequest{VolumeId: id, VolumeCapabilities: rwo()}, codes.OK, true, ""},
 		{"fsType", &csi.ValidateVolumeCapabilitiesRequest{VolumeId: id, VolumeCapabilities: []*csi.VolumeCapability{withFS}}, codes.OK, false, "fsType"},
-		{"one of two bad", &csi.ValidateVolumeCapabilitiesRequest{VolumeId: id, VolumeCapabilities: append(rwx(), withFS)}, codes.OK, false, "fsType"},
+		{"one of two bad", &csi.ValidateVolumeCapabilitiesRequest{VolumeId: id, VolumeCapabilities: append(rwo(), withFS)}, codes.OK, false, "fsType"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -656,10 +555,10 @@ func TestPublishAndUnpublish(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	ctx := context.Background()
-	id := "directory:" + nameA
-	good := mountCap(csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER)
+	id := "volume:" + nameA
+	good := mountCap(csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER)
 	withFS := mountCap(csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER)
-	withFS.GetMount().FsType = "ext4"
+	withFS.GetMount().FsType = "xfs"
 
 	pub := []struct {
 		name string
@@ -704,21 +603,6 @@ func TestPublishAndUnpublish(t *testing.T) {
 				t.Errorf("code = %v (%v), want %v", codeOf(err), err, tt.code)
 			}
 		})
-	}
-}
-
-func TestCapabilityProblemForIsEmptyForEveryAcceptedMode(t *testing.T) {
-	t.Parallel()
-	for mode, accepted := range acceptedAccessModes {
-		if !accepted {
-			continue
-		}
-		if p := capabilityProblemFor(volume.KindDirectory, mountCap(mode)); p != "" {
-			t.Errorf("%v: %s", mode, p)
-		}
-	}
-	if p := capabilityProblemFor(volume.KindDirectory, mountCap(csi.VolumeCapability_AccessMode_UNKNOWN)); p == "" {
-		t.Error("UNKNOWN access mode accepted")
 	}
 }
 
@@ -802,28 +686,5 @@ func TestCreateVolumeModeParameterDoesNotChmodAnAdoptedDirectory(t *testing.T) {
 	}
 	if fi, err := os.Lstat(dir); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Errorf("adopted directory: %v, %v; want mode 0700 untouched", fi, err)
-	}
-}
-
-// For a local transport the mode is only carried to the node: the controller
-// touches no file system.
-func TestCreateVolumeLocalCarriesTheMode(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	req := e.createReq(nameA)
-	req.Parameters = e.localParams()
-	req.Parameters["mode"] = "2775"
-	req.AccessibilityRequirements = &csi.TopologyRequirement{
-		Preferred: []*csi.Topology{{Segments: map[string]string{TopologyKeyNode: "node-a"}}},
-	}
-	resp, err := e.ctrl.CreateVolume(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := resp.GetVolume().GetVolumeContext()["miami/mode"]; got != "2775" {
-		t.Errorf("miami/mode = %q, want 2775", got)
-	}
-	if calls := e.mounter.Calls(); len(calls) != 0 {
-		t.Errorf("the controller touched the mounter for a local volume: %v", calls)
 	}
 }

@@ -71,7 +71,7 @@ func TestStageDoesNotRewriteAnUnreadableRecord(t *testing.T) {
 	if _, ok := e.visible(target); !ok {
 		t.Fatalf("the pod's publish was unmounted; events %+v", e.events.all())
 	}
-	e.noStageMount(in)
+	e.stageMounted(in)
 	if _, ok := e.visible(e.tdir("a")); !ok {
 		t.Error("the transport was unmounted")
 	}
@@ -223,7 +223,7 @@ func TestARecordThatIsNotAFileIsUnknownNotAbsent(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.start()
-	id := "directory:" + pvc1
+	id := "volume:" + pvc1
 	mustNil(t, "mkdir", os.MkdirAll(filepath.Join(e.recordPath(id), "x"), 0o700))
 	if err := e.r.Unstage(bg, id); !errors.Is(err, ErrIntentsUnknown) {
 		t.Errorf("Unstage = %v", err)

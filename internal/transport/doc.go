@@ -1,5 +1,4 @@
-// Package transport describes where a driver directory comes from, and mounts
-// it.
+// Package transport mounts the filesystem that holds a volume’s chunk store.
 //
 // A Spec is the value a StorageClass (and later a PV's volume context)
 // carries: a kind, an address and a path. Validate says whether a Spec is
@@ -8,7 +7,7 @@
 // share an ID and therefore a mount point. Every validation error carries the
 // gRPC code InvalidArgument and names the field and the rule that failed.
 //
-// A Transport is a Spec made real: "nfs3" is mount(2) of an NFSv3 export with
+// CSI volumes use the nfs3 transport. At this layer, a Transport is a Spec made real: "nfs3" is mount(2) of an NFSv3 export with
 // the one option profile the driver owns, "local" is a read-write bind of a
 // host directory. Both are mounted at <root>/transports/<ID> on the host
 // mount table, so they survive a restart of the process. The kernel is the

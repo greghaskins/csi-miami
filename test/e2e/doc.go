@@ -1,18 +1,8 @@
 //go:build e2e
 
-// Package e2e is the end-to-end test of the driver on a kind cluster: the
-// exit criteria 1 to 6 of the M1 plan as tests, driven through the Kubernetes
-// API with client-go.
-//
-// The test binary never creates the cluster. hack/e2e.sh (E2E_MODE=kind)
-// creates it, loads the driver image, applies the e2e overlay, starts the NFS
-// server for the nfs3 transport and then runs this binary with the
-// environment that env_test.go lists; a missing value fails the run, it never
-// skips a test. Each top-level test is one criterion and runs the variant of
-// the transport the run is for ("local" or "nfs3"); a criterion that does not
-// apply to a transport (a local volume is bound to its node, so two nodes
-// cannot share it) runs nothing for it, and the script checks that every
-// variant it expects reported a pass.
+// Package e2e tests chunk-backed volumes on a kind cluster through the Kubernetes API.
+// The harness creates the cluster and its NFSv3 server, loads the driver image,
+// applies the overlay and checks that every required test passed.
 //
 // Every wait polls a condition through the API (or the node's mount table)
 // under a deadline and, when it times out, says what it waited for and what
@@ -22,9 +12,7 @@
 // YAML of the claims, volumes, attachments and pods, the events and each
 // node's mount table to the artifact directory.
 //
-// The volume kind's tests (volume_*_test.go, exit criteria 1 to 9 and 6a of the
-// M2 plan) run in the nfs3 variant only and skip for the local one. They also
-// use the runner's own tools, which are in the same kernel as the kind nodes:
+// Recovery tests use the runner's tools, which share a kernel with the kind nodes:
 // dmesg for the hung-task check, cryptsetup, losetup, e2fsck and mount to open
 // a volume restored from the NAS directory, and the netlink disconnect of an
 // nbd device and the removal of a dm-crypt mapping, which stand in for the

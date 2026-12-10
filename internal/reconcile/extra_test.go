@@ -2,7 +2,6 @@ package reconcile
 
 import (
 	"errors"
-	"sync"
 	"testing"
 	"time"
 
@@ -48,8 +47,8 @@ func TestUnstageWithABusyPublishKeepsTheIntent(t *testing.T) {
 func TestDefaultSeamsAreNoOps(t *testing.T) {
 	t.Parallel()
 	var m noopMetrics
-	m.SetIntents("directory", 1)
-	m.SetTransport("local", "x", true)
+	m.SetIntents("volume", 1)
+	m.SetTransport("nfs3", "x", true)
 	m.ObserveReconcile(time.Second)
 	m.IncReconcileError("x")
 	m.IncObservationTimeout("x")
@@ -72,8 +71,7 @@ func TestASecondVolumeOnAHungTransportIsSkippedInThePass(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 	var stats atomicCount
 	e := newEnv(t)
-	d, err := e.dirItem(20*time.Millisecond, func() { stats.add(); <-release })
-	mustNil(t, "item", err)
+	d := e.stageItem(20*time.Millisecond, func() { stats.add(); <-release })
 	e.r = e.newReconciler(func(o *Options) { o.Items = []item.Item{d} })
 	v1, v2 := e.vol("a", pvc1), e.vol("a", pvc2)
 	mustNil(t, "save", e.store.Save(v1))
@@ -113,15 +111,15 @@ func TestAMountFailureOfTheTransportIsUnavailableAndAConflictIsAConflict(t *test
 	in := e.vol("a", pvc1)
 	mustNil(t, "save", e.store.Save(in))
 
-	e.sim.FailOp(fake.OpBind, e.tdir("a"), errors.New("no route"))
+	e.sim.FailOp(fake.OpMount, e.tdir("a"), errors.New("no route"))
 	if err := e.converge(in.VolumeID); !errors.Is(err, ErrTransportUnavailable) || errors.Is(err, mount.ErrConflict) {
 		t.Errorf("got %v", err)
 	}
-	e.sim.FailOp(fake.OpBind, e.tdir("a"), mount.ErrConflict)
+	e.sim.FailOp(fake.OpMount, e.tdir("a"), mount.ErrConflict)
 	if err := e.converge(in.VolumeID); !errors.Is(err, ErrTransportConflict) {
 		t.Errorf("got %v", err)
 	}
-	e.sim.FailOp(fake.OpBind, e.tdir("a"), nil)
+	e.sim.FailOp(fake.OpMount, e.tdir("a"), nil)
 	mustNil(t, "converge", e.converge(in.VolumeID))
 }
 
@@ -139,89 +137,6 @@ func TestAnIntentOfAnUnhandledKindFailsOnlyThatVolume(t *testing.T) {
 	}
 }
 
-// A record that exists decides the permission to create the item directory: a
-// Stage whose caller read the record before the loop cleared the flag cannot
-// give it back, and a new record takes the caller's.
-func TestStageKeepsTheRecordsEnsureItem(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.start()
-	in := e.vol("a", pvc1)
-	in.EnsureItem = true
-	mustNil(t, "first Stage", e.r.Stage(bg, in))
-	got, _ := e.intentOf(in.VolumeID)
-	if got.EnsureItem {
-		t.Fatal("the flag survived the first converge")
-	}
-	mustNil(t, "second Stage", e.r.Stage(bg, in)) // a caller with a stale read
-	if got, _ = e.intentOf(in.VolumeID); got.EnsureItem {
-		t.Error("a Stage gave the permission back")
-	}
-}
-
-// A retried Stage racing the loop's clearing of EnsureItem cannot give the
-// permission back: its merge with the record is one read-modify-write in the
-// store. A watcher sees the flag go false once and never true again.
-func TestARetriedStageRacingTheClearOfEnsureItemDoesNotRestoreIt(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.start()
-	in := e.vol("a", pvc1)
-	in.EnsureItem = true
-
-	var wg sync.WaitGroup
-	stop := make(chan struct{})
-	restored := make(chan string, 1)
-	watched := make(chan struct{})
-	go func() {
-		defer close(watched)
-		cleared := false
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			got, ok := e.intentOf(in.VolumeID)
-			switch {
-			case !ok:
-			case !got.EnsureItem:
-				cleared = true
-			case cleared:
-				select {
-				case restored <- "EnsureItem went true after it was cleared":
-				default:
-				}
-				return
-			}
-		}
-	}()
-	for range 6 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for range 15 {
-				if err := e.r.Stage(bg, in); err != nil {
-					t.Errorf("Stage: %v", err)
-					return
-				}
-			}
-		}()
-	}
-	wg.Wait()
-	close(stop)
-	<-watched
-	select {
-	case msg := <-restored:
-		t.Error(msg)
-	default:
-	}
-}
-
-// Two transports whose IDs collide would share one mount point. The controller
-// refuses such a pair; the reconciler must not give the second the first's
-// mount, or its result, either. The collision is built by hand: the same mount
-// point asked for two different transports in one pass.
 func TestTwoTransportsSharingAMountPointAreAConflict(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -242,7 +157,7 @@ func TestTwoTransportsSharingAMountPointAreAConflict(t *testing.T) {
 		t.Errorf("the first transport asked again: %v", err)
 	}
 	for _, c := range e.sim.mutating() {
-		if c.Op == fake.OpBind && c.Source == e.host("b") {
+		if c.Op == fake.OpMount && c.Source == b.Transport.Server+":"+b.Transport.Export {
 			t.Errorf("the second transport was mounted: %+v", c)
 		}
 	}

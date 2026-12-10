@@ -104,7 +104,7 @@ func TestClassifyMixedErrors(t *testing.T) {
 		{"busy", mount.ErrBusy, ClassUnavailable},
 		{"timeout", timeout, ClassDeadlineExceeded},
 	} {
-		if got := Classify(fmt.Errorf("directory item x: %w: %w", item.ErrTransportUnavailable, c.cause)); got != c.want {
+		if got := Classify(fmt.Errorf("volume item x: %w: %w", item.ErrTransportUnavailable, c.cause)); got != c.want {
 			t.Errorf("an item stat that failed with %s = %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -154,10 +154,10 @@ func TestTheErrorsThePackageProducesClassifyAsDocumented(t *testing.T) {
 		"a malformed volume ID":     {e.r.Stage(bg, bad), ClassInvalidArgument},
 		"a stage path outside":      {e.r.Stage(bg, outside), ClassInvalidArgument},
 		"a target outside":          {e.r.Publish(bg, a.VolumeID, intent.Publish{TargetPath: e.sRoot}), ClassInvalidArgument},
-		"a publish of an unstaged":  {e.r.Publish(bg, "directory:pvc-nope", intent.Publish{TargetPath: e.target("p")}), ClassNotFound},
+		"a publish of an unstaged":  {e.r.Publish(bg, "volume:pvc-nope", intent.Publish{TargetPath: e.target("p")}), ClassNotFound},
 		"a stage that works":        {e.r.Stage(bg, a), ClassOK},
 		"an unpublish that works":   {e.r.Unpublish(bg, a.VolumeID, e.target("q")), ClassOK},
-		"an unstage of the unknown": {e.r.Unstage(bg, "directory:pvc-nope"), ClassOK},
+		"an unstage of the unknown": {e.r.Unstage(bg, "volume:pvc-nope"), ClassOK},
 	} {
 		if got := Classify(tc.err); got != tc.want {
 			t.Errorf("%s: %v classifies as %v, want %v", name, tc.err, got, tc.want)
@@ -192,9 +192,7 @@ func TestTheErrorsThePackageProducesClassifyAsDocumented(t *testing.T) {
 	e.sim.addMount(b.StagePath, "tmpfs", "t")
 	check("a stage over a foreign mount", e.r.Stage(bg, b), ClassFailedPrecondition)
 
-	// An item that is not a directory. (A missing one is made by the node for a
-	// local volume, decision 23, and is the controller's for nfs3: the class of
-	// ErrItemMissing is checked above.)
+	// The backing path is a regular file.
 	d := e.vol("a", pvc4)
 	mustNil(t, "rm", os.Remove(filepath.Join(e.host("a"), pvc4)))
 	mustNil(t, "file", os.WriteFile(filepath.Join(e.host("a"), pvc4), nil, 0o600))

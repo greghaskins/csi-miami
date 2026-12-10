@@ -155,13 +155,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 	full.MountFlags = []string{"ro", "noatime"}
 
-	local := sample("pvc-local")
-	local.Transport.Kind = "local"
-	local.Transport.Server = ""
-	local.Transport.Export = ""
-	local.Transport.Path = "/srv/data"
-
-	for _, in := range []Intent{empty, full, local} {
+	for _, in := range []Intent{empty, full} {
 		mustSave(t, s, in)
 	}
 
@@ -172,7 +166,6 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	want := map[string]Intent{
 		empty.VolumeID: gen(empty, 1),
 		full.VolumeID:  gen(full, 1),
-		local.VolumeID: gen(local, 1),
 	}
 	if !reflect.DeepEqual(got.Intents, want) {
 		t.Fatalf("Intents =\n%+v\nwant\n%+v", got.Intents, want)
@@ -181,7 +174,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		t.Errorf("empty Publishes loaded as %v, want nil", got.Intents[empty.VolumeID].Publishes)
 	}
 
-	wantFiles := []string{"directory%3Apvc-empty.json", "directory%3Apvc-full.json", "directory%3Apvc-local.json"}
+	wantFiles := []string{"volume%3Apvc-empty.json", "volume%3Apvc-full.json"}
 	if gotFiles := names(t, dir); !reflect.DeepEqual(gotFiles, wantFiles) {
 		t.Fatalf("files = %v, want %v", gotFiles, wantFiles)
 	}
@@ -201,7 +194,7 @@ func TestRecordFormat(t *testing.T) {
 	in.Publishes = []Publish{{TargetPath: "/pods/a/mount", ReadOnly: true}}
 	mustSave(t, s, in)
 
-	data, err := os.ReadFile(filepath.Join(dir, "directory%3Apvc-1.json")) // #nosec G304 -- test file
+	data, err := os.ReadFile(filepath.Join(dir, "volume%3Apvc-1.json")) // #nosec G304 -- test file
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +231,7 @@ func TestSaveReplacesAtomically(t *testing.T) {
 	if want := gen(next, 2); !reflect.DeepEqual(got.Intents[old.VolumeID], want) {
 		t.Fatalf("loaded %+v, want the new record %+v", got.Intents[old.VolumeID], want)
 	}
-	if files := names(t, dir); !reflect.DeepEqual(files, []string{"directory%3Apvc-1.json"}) {
+	if files := names(t, dir); !reflect.DeepEqual(files, []string{"volume%3Apvc-1.json"}) {
 		t.Fatalf("files = %v, want only the record (no temp file)", files)
 	}
 }
@@ -277,7 +270,7 @@ func TestSaveRenameFailureLeavesNoTemp(t *testing.T) {
 	t.Parallel()
 	s, dir := openStore(t)
 	// A non-empty directory where the record belongs makes rename fail.
-	blocker := filepath.Join(dir, "directory%3Apvc-1.json")
+	blocker := filepath.Join(dir, "volume%3Apvc-1.json")
 	if err := os.MkdirAll(filepath.Join(blocker, "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +278,7 @@ func TestSaveRenameFailureLeavesNoTemp(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), blocker) {
 		t.Fatalf("Save = %v, want an error naming %s", err, blocker)
 	}
-	if files := names(t, dir); !reflect.DeepEqual(files, []string{"directory%3Apvc-1.json"}) {
+	if files := names(t, dir); !reflect.DeepEqual(files, []string{"volume%3Apvc-1.json"}) {
 		t.Fatalf("files = %v, want only the blocking directory", files)
 	}
 }
@@ -302,7 +295,7 @@ func TestDelete(t *testing.T) {
 			t.Fatalf("Delete #%d: %v", i, err)
 		}
 	}
-	if err := s.Delete("directory:never-existed"); err != nil {
+	if err := s.Delete("volume:never-existed"); err != nil {
 		t.Fatalf("Delete of a missing record: %v", err)
 	}
 	got := mustLoad(t, s)
@@ -312,7 +305,7 @@ func TestDelete(t *testing.T) {
 	if _, ok := got.Intents[b.VolumeID]; !ok {
 		t.Error("Delete removed another volume's record")
 	}
-	if files := names(t, dir); !reflect.DeepEqual(files, []string{"directory%3Apvc-b.json"}) {
+	if files := names(t, dir); !reflect.DeepEqual(files, []string{"volume%3Apvc-b.json"}) {
 		t.Fatalf("files = %v", files)
 	}
 }
@@ -351,7 +344,7 @@ func TestDeleteIf(t *testing.T) {
 	if _, ok, _ := s.Get(a.VolumeID); ok {
 		t.Error("the record is still there")
 	}
-	if _, ok, _ := s.Get("directory:pvc-b"); !ok {
+	if _, ok, _ := s.Get("volume:pvc-b"); !ok {
 		t.Error("another volume's record went")
 	}
 
@@ -407,13 +400,13 @@ func TestDeleteIfUnreadableRecord(t *testing.T) {
 	s, dir := openStore(t)
 	a := sample("pvc-a")
 	mustSave(t, s, a)
-	if err := os.WriteFile(filepath.Join(dir, "directory%3Apvc-a.json"), []byte("{"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "volume%3Apvc-a.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := s.DeleteIf(a.VolumeID, a); err == nil || ok {
 		t.Fatalf("DeleteIf = %v, %v; want an error and no deletion", ok, err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "directory%3Apvc-a.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "volume%3Apvc-a.json")); err != nil {
 		t.Errorf("the unreadable record was removed: %v", err)
 	}
 }
@@ -421,11 +414,11 @@ func TestDeleteIfUnreadableRecord(t *testing.T) {
 func TestDeleteError(t *testing.T) {
 	t.Parallel()
 	s, dir := openStore(t)
-	blocker := filepath.Join(dir, "directory%3Apvc-1.json")
+	blocker := filepath.Join(dir, "volume%3Apvc-1.json")
 	if err := os.MkdirAll(filepath.Join(blocker, "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	err := s.Delete("directory:pvc-1")
+	err := s.Delete("volume:pvc-1")
 	if err == nil || !strings.Contains(err.Error(), blocker) {
 		t.Fatalf("Delete = %v, want an error naming %s", err, blocker)
 	}
@@ -490,7 +483,7 @@ func TestLoadCorruptRecords(t *testing.T) {
 	}
 	cases := []corrupt{
 		{
-			file: "directory%3Atruncated.json",
+			file: "volume%3Atruncated.json",
 			content: func(t *testing.T) string {
 				full := marshal(t, sample("truncated"))
 				return full[:len(full)/2]
@@ -498,24 +491,24 @@ func TestLoadCorruptRecords(t *testing.T) {
 			want: "decode",
 		},
 		{
-			file:    "directory%3Aempty.json",
+			file:    "volume%3Aempty.json",
 			content: func(*testing.T) string { return "" },
 			want:    "decode",
 		},
 		{
-			file:    "directory%3Aarray.json",
+			file:    "volume%3Aarray.json",
 			content: func(*testing.T) string { return "[]" },
 			want:    "decode",
 		},
 		{
-			file: "directory%3Atrailing.json",
+			file: "volume%3Atrailing.json",
 			content: func(t *testing.T) string {
 				return marshal(t, sample("trailing")) + `{"extra":1}`
 			},
 			want: "decode",
 		},
 		{
-			file: "directory%3Afuture.json",
+			file: "volume%3Afuture.json",
 			content: func(t *testing.T) string {
 				in := sample("future")
 				in.Version = 2
@@ -524,7 +517,7 @@ func TestLoadCorruptRecords(t *testing.T) {
 			want: "version 2",
 		},
 		{
-			file: "directory%3Afile-name.json",
+			file: "volume%3Afile-name.json",
 			content: func(t *testing.T) string {
 				return marshal(t, sample("some-other-volume"))
 			},
@@ -538,7 +531,7 @@ func TestLoadCorruptRecords(t *testing.T) {
 			want: "belongs in file",
 		},
 		{
-			file: "directory%3Ainvalid.json",
+			file: "volume%3Ainvalid.json",
 			content: func(t *testing.T) string {
 				in := sample("invalid")
 				in.StagePath = "relative/path"
@@ -555,13 +548,13 @@ func TestLoadCorruptRecords(t *testing.T) {
 		writeFile(t, filepath.Join(dir, c.file), c.content(t))
 	}
 	// A directory that looks like a record.
-	if err := os.Mkdir(filepath.Join(dir, "directory%3Aadir.json"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "volume%3Aadir.json"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cases = append(cases, corrupt{file: "directory%3Aadir.json", want: ""})
+	cases = append(cases, corrupt{file: "volume%3Aadir.json", want: ""})
 
 	// Stray temp files from a crash, and a file that is not ours.
-	strayTemp := filepath.Join(dir, ".directory%3Apvc-good.json.tmp-0123456789abcdef")
+	strayTemp := filepath.Join(dir, ".volume%3Apvc-good.json.tmp-0123456789abcdef")
 	writeFile(t, strayTemp, `{"partial`)
 	other := filepath.Join(dir, "README")
 	writeFile(t, other, "not a record")
@@ -588,8 +581,8 @@ func TestLoadCorruptRecords(t *testing.T) {
 		}
 	}
 	for _, f := range got.Failures {
-		if filepath.Base(f.Path) == "directory%3Atruncated.json" && f.VolumeID != "directory:truncated" {
-			t.Errorf("VolumeID for the truncated record = %q, want directory:truncated", f.VolumeID)
+		if filepath.Base(f.Path) == "volume%3Atruncated.json" && f.VolumeID != "volume:truncated" {
+			t.Errorf("VolumeID for the truncated record = %q, want volume:truncated", f.VolumeID)
 		}
 		if filepath.Base(f.Path) == "unescaped:name.json" && f.VolumeID != "" {
 			t.Errorf("VolumeID for a name that does not unescape = %q, want empty", f.VolumeID)
@@ -653,7 +646,7 @@ func TestLoadUnreadableRecord(t *testing.T) {
 	mustSave(t, s, good)
 	bad := sample("pvc-bad")
 	mustSave(t, s, bad)
-	badPath := filepath.Join(dir, "directory%3Apvc-bad.json")
+	badPath := filepath.Join(dir, "volume%3Apvc-bad.json")
 	if err := os.Chmod(badPath, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -674,7 +667,7 @@ func TestLoadUnreadableRecord(t *testing.T) {
 func TestSaveRepairsALoadFailure(t *testing.T) {
 	t.Parallel()
 	s, dir := openStore(t)
-	p := filepath.Join(dir, "directory%3Apvc-1.json")
+	p := filepath.Join(dir, "volume%3Apvc-1.json")
 	writeFile(t, p, "{")
 	if got := mustLoad(t, s); len(got.Failures) != 1 {
 		t.Fatalf("Failures = %v, want 1", got.Failures)

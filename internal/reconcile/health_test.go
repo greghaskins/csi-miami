@@ -14,7 +14,7 @@ import (
 
 	"github.com/greghaskins/csi-miami/internal/intent"
 	"github.com/greghaskins/csi-miami/internal/item"
-	"github.com/greghaskins/csi-miami/internal/item/directory"
+
 	"github.com/greghaskins/csi-miami/internal/mount"
 	"github.com/greghaskins/csi-miami/internal/mount/fake"
 )
@@ -31,21 +31,18 @@ func (s *statErr) set(err error) {
 	s.err.Store(&err)
 }
 
-// withStatErr gives the environment a directory item whose stat can be made to
+// withStatErr gives the environment a volume item whose stat can be made to
 // fail with a chosen error, as a stat on a restarted NFS server does.
 func (e *env) withStatErr(t *testing.T) *statErr {
 	t.Helper()
 	s := &statErr{}
-	d, err := directory.New(directory.Config{
-		Root: e.tRoot, Mounter: e.sim, Timeout: 2 * time.Second,
-		Stat: func(p string) (fs.FileInfo, error) {
-			if perr := s.err.Load(); perr != nil {
-				return nil, &fs.PathError{Op: "stat", Path: p, Err: *perr}
-			}
-			return os.Stat(e.hostPath(p))
-		},
-	})
-	mustNil(t, "item", err)
+	d := e.stageItem(2*time.Second, nil)
+	d.stat = func(p string) (fs.FileInfo, error) {
+		if perr := s.err.Load(); perr != nil {
+			return nil, *perr
+		}
+		return os.Stat(e.hostPath(p))
+	}
 	e.r = e.newReconciler(func(o *Options) { o.Items = []item.Item{d} })
 	return s
 }
@@ -163,8 +160,8 @@ func TestItemStatFailuresThatAreTheTransportsCondition(t *testing.T) {
 			if got := e.metrics.conditionCount(wantCondition); got != 1 {
 				t.Errorf("%s volumes = %d, want 1", wantCondition, got)
 			}
-			if calls := e.sim.mutating(); len(calls) != 1 || calls[0].Op != fake.OpBind {
-				t.Errorf("calls that change mounts = %+v, want only the transport's own mount (a local transport is a bind)", calls)
+			if calls := e.sim.mutating(); len(calls) != 1 || calls[0].Op != fake.OpMount {
+				t.Errorf("calls that change mounts = %+v, want only the transport's own mount", calls)
 			}
 		})
 	}
@@ -297,7 +294,7 @@ func TestAnUnmountedTransportIsNotUp(t *testing.T) {
 	e := newEnv(t, func(o *Options) { o.Logger = lg })
 	in := e.vol("a", pvc1)
 	mustNil(t, "save", e.store.Save(in))
-	e.sim.FailOp(fake.OpBind, e.tdir("a"), syscall.ECONNREFUSED)
+	e.sim.FailOp(fake.OpMount, e.tdir("a"), syscall.ECONNREFUSED)
 	e.pass()
 	if up, reported := e.metrics.upOf(in.Transport.Kind, in.Transport.ID()); !reported || up {
 		t.Errorf("up = %v (reported %v), want reported as 0", up, reported)
@@ -415,9 +412,9 @@ func TestUpTransitionsAreLoggedOnlyForAMountedTransport(t *testing.T) {
 		e := newEnv(t, func(o *Options) { o.Logger = lg })
 		in := e.vol("a", pvc1)
 		mustNil(t, "save", e.store.Save(in))
-		e.sim.FailOp(fake.OpBind, e.tdir("a"), syscall.ECONNREFUSED)
+		e.sim.FailOp(fake.OpMount, e.tdir("a"), syscall.ECONNREFUSED)
 		e.pass()
-		e.sim.FailOp(fake.OpBind, e.tdir("a"), nil)
+		e.sim.FailOp(fake.OpMount, e.tdir("a"), nil)
 		e.pass()
 		e.pass()
 		if up, _ := e.metrics.upOf(in.Transport.Kind, in.Transport.ID()); !up {

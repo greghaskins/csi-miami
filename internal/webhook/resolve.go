@@ -183,9 +183,6 @@ func (r *resolver) fromPV(ctx context.Context, claim, name string, countMissing 
 		n, _ = r.unresolved(claim + " (the volume's context is not usable)")
 		return n, true, nil
 	}
-	if c.Kind != volume.KindVolume {
-		return 0, true, nil
-	}
 	// The same rule the node's stage check uses for a volume that was grown.
 	return volume.ServedFootprint(*c.Volume, pv.CapacityBytes), true, nil
 }
@@ -219,9 +216,6 @@ func (r *resolver) fromClass(ctx context.Context, name string, set bool, request
 	c, err := volume.NewContext(p)
 	if err != nil {
 		return r.unresolved(claimName + " (the class's parameters are not usable)")
-	}
-	if c.Kind != volume.KindVolume {
-		return 0, nil
 	}
 	if c, err = c.WithSize(request); err != nil {
 		return r.unresolved(claimName + " (the claim's request is not usable)")

@@ -66,7 +66,7 @@ func sample(t *testing.T, r *Registry, name string, want map[string]string) *dto
 func TestReconcileMetricsHaveThePlansNamesAndLabels(t *testing.T) {
 	t.Parallel()
 	r := New(WithReconciler())
-	r.SetIntents("directory", 3)
+	r.SetIntents("volume", 3)
 	r.SetTransport("local", "abc123", true)
 	r.SetTransport("nfs3", "def456", false)
 	r.ObserveReconcile(150 * time.Millisecond)
@@ -76,7 +76,7 @@ func TestReconcileMetricsHaveThePlansNamesAndLabels(t *testing.T) {
 	r.IncGarbageUnmount()
 	r.SetIntentLoadFailures(2)
 
-	if v := sample(t, r, "miami_intents", map[string]string{"kind": "directory"}).GetGauge().GetValue(); v != 3 {
+	if v := sample(t, r, "miami_intents", map[string]string{"kind": "volume"}).GetGauge().GetValue(); v != 3 {
 		t.Errorf("miami_intents = %v", v)
 	}
 	if v := sample(t, r, "miami_transports", map[string]string{"kind": "local", "id": "abc123"}).GetGauge().GetValue(); v != 1 {
@@ -233,14 +233,14 @@ func TestShortMethod(t *testing.T) {
 func TestHandlerServesMetricsAndHealth(t *testing.T) {
 	t.Parallel()
 	r := New(WithReconciler())
-	r.SetIntents("directory", 1)
+	r.SetIntents("volume", 1)
 	h := r.Handler()
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body := rec.Body.String()
 	for _, want := range []string{
-		`miami_intents{kind="directory"} 1`,
+		`miami_intents{kind="volume"} 1`,
 		"go_goroutines", "process_cpu_seconds_total",
 		"# TYPE miami_intent_load_failures gauge",
 	} {
@@ -317,7 +317,7 @@ func TestStepCountersExistAtZero(t *testing.T) {
 func TestReconcilerFamilyOnlyOnRequest(t *testing.T) {
 	t.Parallel()
 	r := New()
-	r.SetIntents("directory", 1)
+	r.SetIntents("volume", 1)
 	r.IncReconcileError("item")
 	r.ObserveReconcile(time.Millisecond)
 	for _, name := range []string{
@@ -371,7 +371,7 @@ func TestFamilyListsMatchTheRegistry(t *testing.T) {
 	}
 
 	node := New(WithReconciler())
-	node.SetIntents("directory", 1)
+	node.SetIntents("volume", 1)
 	node.SetTransport("local", "abc", true)
 	node.SetTransportUp("local", "abc", true)
 	node.ObserveReconcile(time.Millisecond)

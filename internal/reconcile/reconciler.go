@@ -16,7 +16,6 @@ import (
 	"github.com/greghaskins/csi-miami/internal/deadline"
 	"github.com/greghaskins/csi-miami/internal/intent"
 	"github.com/greghaskins/csi-miami/internal/item"
-	"github.com/greghaskins/csi-miami/internal/item/directory"
 	"github.com/greghaskins/csi-miami/internal/mount"
 	"github.com/greghaskins/csi-miami/internal/probe"
 	"github.com/greghaskins/csi-miami/internal/transport"
@@ -158,22 +157,17 @@ type Reconciler struct {
 // unmounted.
 type dropped struct {
 	volume string
-	// itemDir is the volume's directory in its transport as the reconciler
+	// itemDir is the staged filesystem's mount point as the reconciler
 	// knew it (from the intent that claimed the target, or the volume's current
 	// one for an Unpublish). The target must be a bind of it. "" means unknown.
 	itemDir string
-	// tdir is the mount point of the volume's transport ("" when unknown or
-	// wide). A drop is not judged while nothing is mounted there.
-	tdir string
-	// wide is set only for an explicit Unpublish of a volume with no intent:
-	// nothing then says which directory the target should be a bind of, so the
-	// target may be a bind of any directory in one of the driver's transports.
-	wide     bool
+	// tdir is the mount point of the volume's transport ("" when unknown). A drop is not judged while nothing is mounted there.
+	tdir     string
 	explicit bool // an Unpublish asked; false means it was derived (garbage)
 }
 
 // targetInfo is what the reconciler remembers of a publish target between
-// passes: whose it was, and the item directory it was a bind of.
+// passes: whose it was, and the stage mount it was a bind of.
 type targetInfo struct {
 	volume, itemDir, tdir string
 }
@@ -261,15 +255,13 @@ func New(store *intent.Store, m mount.Mounter, opts Options) (*Reconciler, error
 	if o := opts.Probe; o != nil {
 		r.probes = probe.New(probe.Options{Read: o.Read, Timeout: o.Timeout, Failures: o.Failures, Now: r.opts.Now})
 	}
-	items := opts.Items
-	if items == nil {
-		d, err := directory.New(directory.Config{Root: opts.TransportsRoot, Mounter: m, Timeout: opts.StatTimeout})
-		if err != nil {
-			return nil, err
-		}
-		items = []item.Item{d}
+	if len(opts.Items) == 0 {
+		return nil, errors.New("reconcile: the volume item is required")
 	}
-	for _, it := range items {
+	for _, it := range opts.Items {
+		if it == nil || !it.Kind().Valid() {
+			return nil, errors.New("reconcile: a volume item is required")
+		}
 		if _, dup := r.items[it.Kind()]; dup {
 			return nil, fmt.Errorf("reconcile: two items for kind %q", it.Kind())
 		}
@@ -292,9 +284,8 @@ func within(dir, path string) bool {
 // strictlyBelow reports whether path lies below dir and is not dir.
 func strictlyBelow(dir, path string) bool { return path != dir && within(dir, path) }
 
-// Stage records that a volume should be staged and waits until it is (the
-// transport mounted, the item directory present, nothing mounted at the stage
-// path, which a directory volume leaves empty), or until ctx ends. The result is the outcome of those steps
+// Stage records the intent and waits for the transport and the volume's
+// filesystem to be mounted, or until ctx ends. It reports those steps
 // only, nil when they hold, otherwise one of the package's errors wrapping
 // the cause. It is not the outcome of the volume's publishes: one whose pod
 // is gone must not fail the Stage of a volume other pods are using.
@@ -305,10 +296,6 @@ func strictlyBelow(dir, path string) bool { return path != dir && within(dir, pa
 // that the volume is inside the area garbage collection answers for; the
 // errors are InvalidArgument statuses from those packages, or
 // ErrStagePathOutsideRoot.
-//
-// A record that exists decides the intent's EnsureItem (the permission to
-// create a missing item directory, see intent.Intent); a new record takes the
-// caller's.
 //
 // Stage is idempotent. in.Publishes is ignored: publishes belong to Publish
 // and Unpublish, and a record that already has some keeps them, so a second
@@ -358,17 +345,13 @@ func (r *Reconciler) StageWith(ctx context.Context, in intent.Intent, keys Keys)
 	defer unlock()
 
 	// One read-modify-write in the store: the loop updates the record too
-	// (it clears EnsureItem, it prunes publishes), and a Get followed by a Save
+	// (it prunes publishes), and a Get followed by a Save
 	// could write back what the loop had just changed.
 	err = r.store.Update(in.VolumeID, func(rec *intent.Intent) error {
 		merged := in
 		merged.Publishes = nil
 		if rec.VolumeID != "" {
 			merged.Publishes = rec.Publishes
-			// The record is the truth about whether the item has converged: a
-			// caller that read it earlier must not give the permission back
-			// after the loop took it.
-			merged.EnsureItem = rec.EnsureItem
 			// A repeated stage carries the PV's immutable size; the growth
 			// the node has been asked for since is not undone by it.
 			merged.GrownSize = max(merged.GrownSize, rec.GrownSize)
@@ -396,12 +379,8 @@ func (r *Reconciler) Expand(ctx context.Context, volumeID string, size int64) er
 	if size <= 0 {
 		return fmt.Errorf("%w: the size %d is not positive", ErrInvalidRequest, size)
 	}
-	id, err := volume.ParseID(volumeID)
-	if err != nil {
+	if _, err := volume.ParseID(volumeID); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidRequest, err)
-	}
-	if id.Kind != volume.KindVolume {
-		return fmt.Errorf("%w: only a volume of kind %s has a size", ErrInvalidRequest, volume.KindVolume)
 	}
 	unlock, err := r.locks.lock(ctx, volumeID)
 	if err != nil {

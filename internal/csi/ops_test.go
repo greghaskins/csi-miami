@@ -170,7 +170,7 @@ func TestListVolumesLeavesOutATransportThatIsStuckAndListsTheRest(t *testing.T) 
 	defer release()
 
 	got := listIDs(t, e)
-	if !slices.Equal(got, []string{"directory:" + nameA}) {
+	if !slices.Equal(got, []string{"volume:" + nameA}) {
 		t.Errorf("listed %v, want only the transport that answered", got)
 	}
 	logs := e.logs.String()
@@ -187,12 +187,12 @@ func TestListVolumesLeavesOutATransportThatIsStuckAndListsTheRest(t *testing.T) 
 func TestListVolumesHasADeadlineOfItsOwn(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	e.create(nameA)
+	e.pvs.Add(pvFor(e.create(nameA)))
 	hung := filepath.Join(e.root, "transports", "0123456789ab")
 	writeFile(t, filepath.Join(hung, nameB, "x"), "x")
 	e.mounter.SetTable(tableWithTransports(e.mountDir(), hung))
 
-	ctrl, err := NewController(ControllerOptions{Root: e.root, Mounter: e.mounter, PVs: e.pvs, Deadline: 50 * time.Millisecond, AllowDirectoryKind: true})
+	ctrl, err := NewController(ControllerOptions{Root: e.root, Mounter: e.mounter, PVs: e.pvs, Deadline: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestListVolumesHasADeadlineOfItsOwn(t *testing.T) {
 		if dir == hung {
 			<-hang
 		}
-		return volumeNames(dir)
+		return volumePaths(dir)
 	}
 
 	// No deadline on the caller's context.
@@ -214,7 +214,7 @@ func TestListVolumesHasADeadlineOfItsOwn(t *testing.T) {
 	for _, entry := range resp.GetEntries() {
 		ids = append(ids, entry.GetVolume().GetVolumeId())
 	}
-	if !slices.Equal(ids, []string{"directory:" + nameA}) {
+	if !slices.Equal(ids, []string{"volume:" + nameA}) {
 		t.Errorf("listed %v, want only the transport that answered", ids)
 	}
 }

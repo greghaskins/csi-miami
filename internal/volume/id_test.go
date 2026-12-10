@@ -36,37 +36,39 @@ func TestParseID(t *testing.T) {
 		// wantErr is a substring of the error message; empty means valid.
 		wantErr string
 	}{
-		{name: "pvc name", in: "directory:" + PV, want: ID{KindDirectory, PV}},
-		{name: "every hex digit", in: "directory:pvc-01234567-89ab-cdef-0123-456789abcdef", want: ID{KindDirectory, "pvc-01234567-89ab-cdef-0123-456789abcdef"}},
+		{name: "pvc name", in: "volume:" + PV, want: ID{KindVolume, PV}},
+		{name: "every hex digit", in: "volume:pvc-01234567-89ab-cdef-0123-456789abcdef", want: ID{KindVolume, "pvc-01234567-89ab-cdef-0123-456789abcdef"}},
 
 		{name: "empty", in: "", wantErr: "<kind>:<name>"},
-		{name: "no separator", in: "directory", wantErr: "<kind>:<name>"},
+		{name: "no separator", in: "volume", wantErr: "<kind>:<name>"},
 		{name: "empty kind", in: ":" + PV, wantErr: "kind"},
+		{name: "retired directory kind", in: "directory:" + PV, wantErr: "Use CSI Miami v0.1.2"},
+		{name: "malformed directory ID", in: "directory:bogus", wantErr: "must be volume"},
 		{name: "unknown kind", in: "image:" + PV, wantErr: "kind"},
-		{name: "kind is case sensitive", in: "Directory:" + PV, wantErr: "kind"},
-		{name: "empty name", in: "directory:", wantErr: "must not be empty"},
+		{name: "kind is case sensitive", in: "Volume:" + PV, wantErr: "kind"},
+		{name: "empty name", in: "volume:", wantErr: "must not be empty"},
 
 		// Only the provisioner's shape is a volume name, so that no name can be
 		// one a subdir element may have (the rule in ResolveSubdir).
-		{name: "a subdir-like name", in: "directory:team-a", wantErr: shapeMsg},
-		{name: "a short pvc name", in: "directory:pvc-1", wantErr: shapeMsg},
-		{name: "dot name", in: "directory:.", wantErr: shapeMsg},
-		{name: "dot dot name", in: "directory:..", wantErr: shapeMsg},
-		{name: "every formerly allowed character", in: "directory:aZ09._-", wantErr: shapeMsg},
-		{name: "long name", in: "directory:" + strings.Repeat("a", 118), wantErr: shapeMsg},
-		{name: "second colon", in: "directory:" + PV + ":1", wantErr: shapeMsg},
-		{name: "slash in name", in: "directory:pvc/1", wantErr: shapeMsg},
-		{name: "space in name", in: "directory:" + PV + " ", wantErr: shapeMsg},
-		{name: "NUL in name", in: "directory:" + PV + "\x00", wantErr: shapeMsg},
-		{name: "non-ASCII name", in: "directory:pvc-é", wantErr: shapeMsg},
-		{name: "upper-case hex", in: "directory:pvc-0A1B2C3D-1111-2222-3333-444455556666", wantErr: shapeMsg},
-		{name: "non-hex digit", in: "directory:pvc-0a1b2c3g-1111-2222-3333-444455556666", wantErr: shapeMsg},
-		{name: "one digit short", in: "directory:pvc-0a1b2c3d-1111-2222-3333-44445555666", wantErr: shapeMsg},
-		{name: "one digit long", in: "directory:pvc-0a1b2c3d-1111-2222-3333-4444555566666", wantErr: shapeMsg},
-		{name: "another prefix", in: "directory:pv-0a1b2c3d-1111-2222-3333-444455556666", wantErr: shapeMsg},
-		{name: "a trailing suffix", in: "directory:" + PV + ".bak", wantErr: shapeMsg},
-		{name: "a leading prefix", in: "directory:x" + PV, wantErr: shapeMsg},
-		{name: "a trailing newline", in: "directory:" + PV + "\n", wantErr: shapeMsg},
+		{name: "a subdir-like name", in: "volume:team-a", wantErr: shapeMsg},
+		{name: "a short pvc name", in: "volume:pvc-1", wantErr: shapeMsg},
+		{name: "dot name", in: "volume:.", wantErr: shapeMsg},
+		{name: "dot dot name", in: "volume:..", wantErr: shapeMsg},
+		{name: "every formerly allowed character", in: "volume:aZ09._-", wantErr: shapeMsg},
+		{name: "long name", in: "volume:" + strings.Repeat("a", 118), wantErr: shapeMsg},
+		{name: "second colon", in: "volume:" + PV + ":1", wantErr: shapeMsg},
+		{name: "slash in name", in: "volume:pvc/1", wantErr: shapeMsg},
+		{name: "space in name", in: "volume:" + PV + " ", wantErr: shapeMsg},
+		{name: "NUL in name", in: "volume:" + PV + "\x00", wantErr: shapeMsg},
+		{name: "non-ASCII name", in: "volume:pvc-é", wantErr: shapeMsg},
+		{name: "upper-case hex", in: "volume:pvc-0A1B2C3D-1111-2222-3333-444455556666", wantErr: shapeMsg},
+		{name: "non-hex digit", in: "volume:pvc-0a1b2c3g-1111-2222-3333-444455556666", wantErr: shapeMsg},
+		{name: "one digit short", in: "volume:pvc-0a1b2c3d-1111-2222-3333-44445555666", wantErr: shapeMsg},
+		{name: "one digit long", in: "volume:pvc-0a1b2c3d-1111-2222-3333-4444555566666", wantErr: shapeMsg},
+		{name: "another prefix", in: "volume:pv-0a1b2c3d-1111-2222-3333-444455556666", wantErr: shapeMsg},
+		{name: "a trailing suffix", in: "volume:" + PV + ".bak", wantErr: shapeMsg},
+		{name: "a leading prefix", in: "volume:x" + PV, wantErr: shapeMsg},
+		{name: "a trailing newline", in: "volume:" + PV + "\n", wantErr: shapeMsg},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,8 +90,8 @@ func TestParseID(t *testing.T) {
 
 func TestIDRoundTrip(t *testing.T) {
 	t.Parallel()
-	id := ID{Kind: KindDirectory, Name: PV}
-	if got, want := id.String(), "directory:"+PV; got != want {
+	id := ID{Kind: KindVolume, Name: PV}
+	if got, want := id.String(), "volume:"+PV; got != want {
 		t.Fatalf("String() = %q, want %q", got, want)
 	}
 	back, err := ParseID(id.String())
@@ -105,7 +107,7 @@ func TestIDRoundTrip(t *testing.T) {
 // volume_id limit when a kind is added.
 func TestNameLimitFitsEveryKind(t *testing.T) {
 	t.Parallel()
-	for _, k := range []Kind{KindDirectory} {
+	for _, k := range []Kind{KindVolume} {
 		id := ID{Kind: k, Name: strings.Repeat("a", maxNameLen)}
 		if got := len(id.String()); got > maxIDLen {
 			t.Errorf("longest %s ID is %d bytes, over %d", k, got, maxIDLen)
@@ -115,15 +117,15 @@ func TestNameLimitFitsEveryKind(t *testing.T) {
 
 func TestNewID(t *testing.T) {
 	t.Parallel()
-	id, err := NewID(KindDirectory, PV)
-	if err != nil || id.String() != "directory:"+PV {
+	id, err := NewID(KindVolume, PV)
+	if err != nil || id.String() != "volume:"+PV {
 		t.Fatalf("NewID() = %+v, %v", id, err)
 	}
 	_, err = NewID("", PV)
 	wantInvalid(t, err, "kind")
-	_, err = NewID(KindDirectory, "")
+	_, err = NewID(KindVolume, "")
 	wantInvalid(t, err, "must not be empty")
-	_, err = NewID(KindDirectory, "team-a")
+	_, err = NewID(KindVolume, "team-a")
 	wantInvalid(t, err, shapeMsg)
 }
 
@@ -146,7 +148,7 @@ func TestSubdirAndVolumeNamesAreDisjoint(t *testing.T) {
 	t.Parallel()
 	for _, n := range []string{PV, "team-a", "pvc-1", "x"} {
 		_, subdirErr := ResolveSubdir(n, Tokens{})
-		_, idErr := NewID(KindDirectory, n)
+		_, idErr := NewID(KindVolume, n)
 		if (subdirErr == nil) == (idErr == nil) {
 			t.Errorf("%q: subdir error %v, ID error %v; exactly one of them must refuse it", n, subdirErr, idErr)
 		}

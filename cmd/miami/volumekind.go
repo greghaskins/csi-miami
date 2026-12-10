@@ -13,7 +13,6 @@ import (
 	"github.com/greghaskins/csi-miami/internal/cachecap"
 	"github.com/greghaskins/csi-miami/internal/holder"
 	"github.com/greghaskins/csi-miami/internal/item"
-	"github.com/greghaskins/csi-miami/internal/item/directory"
 	volitem "github.com/greghaskins/csi-miami/internal/item/volume"
 	"github.com/greghaskins/csi-miami/internal/mount"
 	"github.com/greghaskins/csi-miami/internal/nbd"
@@ -44,10 +43,7 @@ type nodeDeps struct {
 	Dial    func(ctx context.Context, socket string) (volitem.Control, error)
 }
 
-// realDeps returns the production clients. The systemd manager dials on first
-// use, so a node whose systemd socket is absent still starts and serves the
-// directory kind; the volume kind refuses with prerequisite-missing before it
-// touches the manager.
+// realDeps connects to systemd on first use, after the prerequisite probe.
 func realDeps(cfg nodeConfig) nodeDeps {
 	return nodeDeps{
 		Tools:   tool.Real(),
@@ -89,19 +85,13 @@ func volumeConfig(cfg nodeConfig, root string, d nodeDeps, m mount.Mounter, even
 	return c
 }
 
-// wireItems sets the reconciler's items (the directory kind and the volume
-// kind) and the options the volume kind's timers read. It returns the volume
-// item, whose Committed the advertisement loop reports.
-func wireItems(opts *reconcile.Options, cfg nodeConfig, root string, d nodeDeps, m mount.Mounter, events eventRunner, cluster clusterAPI, src *cachecap.Source, log *slog.Logger) (*volitem.Item, error) {
-	dir, err := directory.New(directory.Config{Root: root, Mounter: m, Timeout: opts.StatTimeout})
-	if err != nil {
-		return nil, err
-	}
+// wireVolume registers the NBD volume item and configures its timers.
+func wireVolume(opts *reconcile.Options, cfg nodeConfig, root string, d nodeDeps, m mount.Mounter, events eventRunner, cluster clusterAPI, src *cachecap.Source, log *slog.Logger) (*volitem.Item, error) {
 	vol, err := volitem.New(volumeConfig(cfg, root, d, m, events, cluster, src, log))
 	if err != nil {
 		return nil, err
 	}
-	opts.Items = []item.Item{dir, vol}
+	opts.Items = []item.Item{vol}
 	opts.Probe = &reconcile.ProbeOptions{}
 	opts.Generations = reconcile.GenerationOptions{Interval: cfg.genInterval, MaxAge: cfg.genMaxAge, Timeout: cfg.genTimeout}
 	if cluster != nil {

@@ -239,8 +239,7 @@ type Options struct {
 	// Interval is the period of the timer pass. Zero means DefaultInterval.
 	Interval time.Duration
 
-	// StatTimeout bounds each stat and directory creation the reconciler or
-	// the directory item makes. Zero means DefaultStatTimeout. Mount calls are
+	// StatTimeout bounds the reconciler's stat and directory creation calls. Zero means DefaultStatTimeout. Mount calls are
 	// bounded by the Mounter's own deadline.
 	StatTimeout time.Duration
 
@@ -252,8 +251,7 @@ type Options struct {
 	// Transport configures the transports the reconciler makes.
 	Transport transport.Options
 
-	// Items are the item kinds the reconciler can converge. Nil means the
-	// directory item.
+	// Items contains the chunk-backed volume implementation.
 	Items []item.Item
 
 	// Logger receives the reconciler's log lines. Nil discards them. It is

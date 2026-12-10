@@ -14,19 +14,13 @@ import (
 
 // Exit criterion 6: /metrics of the node plugin, through the API server's pod
 // proxy, has every family the plan lists (the names come from
-// internal/metrics); miami_intents{kind="directory"} equals the number of
+// internal/metrics); miami_intents{kind="volume"} equals the number of
 // volumes staged on the node at that moment (counted from the node's intent records); the transport gauge reports
 // the transport mounted; and the request
 // counters show the methods the test drove. The controller's endpoint shows
 // CreateVolume and DeleteVolume.
 func TestMetrics(t *testing.T) {
 	e := loadEnv(t)
-	for _, variant := range []string{transportLocal, transportNFS3} {
-		runVariant(t, e, variant, func(t *testing.T) { metricsCriterion(t, e) })
-	}
-}
-
-func metricsCriterion(t *testing.T, e *env) {
 	node := e.workers(t)[0]
 	n := e.newNamespace(t)
 
@@ -39,18 +33,9 @@ func metricsCriterion(t *testing.T, e *env) {
 	}
 	for _, c := range claims {
 		pods[c] = n.waitPodReady(t, c, "").UID
-		vols[c] = n.volumeOf(t, c)
+		vols[c] = n.volumeVol(t, c)
 		e.mustVolumeMounts(t, node, vols[c], pods[c])
 	}
-	removeLocal := func() {
-		if e.Transport == transportLocal {
-			for _, v := range vols {
-				removeNodeDir(node, v.itemDir())
-			}
-		}
-	}
-	t.Cleanup(removeLocal)
-
 	ctx, cancel := e.withDeadline()
 	plugin, err := e.nodePluginPod(ctx, node)
 	cancel()
@@ -71,12 +56,12 @@ func metricsCriterion(t *testing.T, e *env) {
 		if err != nil {
 			return "", false, err
 		}
-		intents, have := ms.value(metrics.NameIntents, map[string]string{"kind": "directory"})
+		intents, have := ms.value(metrics.NameIntents, map[string]string{"kind": "volume"})
 		missing := ms.missingFamilies(metrics.NodeFamilies)
 		transport := len(vols) > 0
 		var gauges []string
 		for _, v := range vols {
-			g, ok := ms.value(metrics.NameTransports, map[string]string{"kind": e.Transport, "id": v.Context.Transport.ID()})
+			g, ok := ms.value(metrics.NameTransports, map[string]string{"kind": transportNFS3, "id": v.Context.Transport.ID()})
 			gauges = append(gauges, fmt.Sprintf("%v/%v", g, ok))
 			transport = transport && ok && g == 1
 		}
@@ -103,7 +88,7 @@ func metricsCriterion(t *testing.T, e *env) {
 		if err != nil {
 			return "", false, err
 		}
-		intents, have := ms.value(metrics.NameIntents, map[string]string{"kind": "directory"})
+		intents, have := ms.value(metrics.NameIntents, map[string]string{"kind": "volume"})
 		unpub := ms.requests(metrics.NameCSIRequests, "NodeUnpublishVolume", "OK")
 		unstage := ms.requests(metrics.NameCSIRequests, "NodeUnstageVolume", "OK")
 		seen := fmt.Sprintf("intents %v (present %v) with %d records on the node; NodeUnpublishVolume OK %v, NodeUnstageVolume OK %v", intents, have, staged, unpub, unstage)
@@ -128,7 +113,7 @@ func metricsCriterion(t *testing.T, e *env) {
 		create := ms.requests(metrics.NameCSIRequests, "CreateVolume", "OK")
 		del := ms.requests(metrics.NameCSIRequests, "DeleteVolume", "OK")
 		missing := ms.missingFamilies(metrics.ControllerFamilies)
-		_, hasIntents := ms.value(metrics.NameIntents, map[string]string{"kind": "directory"})
+		_, hasIntents := ms.value(metrics.NameIntents, map[string]string{"kind": "volume"})
 		seen := fmt.Sprintf("%s on %s; missing families %v; node-only intents series present %v; CreateVolume OK %v, DeleteVolume OK %v", ms, ctrl.Name, missing, hasIntents, create, del)
 		return seen, len(missing) == 0 && !hasIntents && create >= float64(len(claims)) && del >= float64(len(claims)), nil
 	})

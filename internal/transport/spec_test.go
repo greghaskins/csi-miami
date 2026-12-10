@@ -272,7 +272,7 @@ func TestParseSpec(t *testing.T) {
 		},
 		{
 			name:   "local, other keys ignored",
-			params: map[string]string{"transport.kind": "local", "transport.path": "/data/", "kind": "directory", "subdir": "x"},
+			params: map[string]string{"transport.kind": "local", "transport.path": "/data/", "kind": "volume", "subdir": "x"},
 			want:   Spec{Kind: "local", Path: "/data"},
 		},
 		{name: "no parameters", params: nil, wantErr: true},

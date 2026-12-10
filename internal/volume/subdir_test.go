@@ -163,7 +163,7 @@ func FuzzResolveSubdir(f *testing.F) {
 		}
 		checkResolved(t, got)
 		// Whatever the controller accepts, the node must accept.
-		c := Context{Kind: KindDirectory, Transport: validSpec(), Subdir: got}
+		c := Context{Kind: KindVolume, Volume: defaultTestParams(), Transport: validSpec(), Subdir: got}
 		if err := c.Validate(); err != nil {
 			t.Errorf("resolved subdir %q does not validate: %v", got, err)
 		}

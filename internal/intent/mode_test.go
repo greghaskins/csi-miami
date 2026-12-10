@@ -14,7 +14,7 @@ import (
 func TestModeRoundTripsAndIsOmittedWhenAbsent(t *testing.T) {
 	t.Parallel()
 	s, dir := openStore(t)
-	with := goldenIntent()
+	with := volumeIntent()
 	with.Mode = "2775"
 	mustSave(t, s, with)
 
@@ -33,7 +33,7 @@ func TestModeRoundTripsAndIsOmittedWhenAbsent(t *testing.T) {
 		t.Errorf("Context() = %+v", c)
 	}
 
-	without := goldenIntent()
+	without := volumeIntent()
 	if strings.Contains(string(readGolden(t)), "mode") {
 		t.Fatal("the golden record holds a mode")
 	}
@@ -45,14 +45,14 @@ func TestModeRoundTripsAndIsOmittedWhenAbsent(t *testing.T) {
 func TestValidateMode(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"", "0755", "0777", "2775", "0000"} {
-		in := goldenIntent()
+		in := volumeIntent()
 		in.Mode = mode
 		if err := in.Validate(); err != nil {
 			t.Errorf("mode %q: %v", mode, err)
 		}
 	}
 	for _, mode := range []string{"755", "0o755", "0758", "12345", " 0755", "-755"} {
-		in := goldenIntent()
+		in := volumeIntent()
 		in.Mode = mode
 		err := in.Validate()
 		if err == nil || !strings.Contains(err.Error(), "mode") {

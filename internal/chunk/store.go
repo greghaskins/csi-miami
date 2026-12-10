@@ -173,6 +173,31 @@ func (s *Store) fanDir(h Hash, create bool) (*safefs.Dir, error) {
 	return chunks.Sub(fan)
 }
 
+// installChunk links a verified temp file at its hash. Several uploads may
+// have found the same hash absent. Replacing the first writer's inode would
+// invalidate NFS file handles held by readers of that chunk.
+func installChunk(dir *safefs.Dir, tmp, name string) error {
+	defer func() { _ = dir.Unlink(tmp) }()
+	err := dir.Link(tmp, dir, name)
+	if errors.Is(err, fs.ErrExist) {
+		// Another writer (or our own retransmitted LINK) installed it.
+		info, err := dir.Lstat(name)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			// Repair a stray symlink or other non-chunk entry without
+			// following it, as Put does for a preexisting invalid entry.
+			if err := dir.Rename(tmp, dir, name); err != nil {
+				return err
+			}
+		}
+	} else if err != nil {
+		return err
+	}
+	return dir.Sync()
+}
+
 // Put stores the n bytes of r under h, verifying the hash while copying. It
 // is a no-op when the chunk is present (a chunk is never rewritten) and
 // returns ErrCorrupt, storing nothing, when the bytes do not hash to h.
@@ -206,11 +231,7 @@ func (s *Store) Put(ctx context.Context, h Hash, r io.Reader, n int64) error {
 		_ = dir.Unlink(tmp)
 		return fmt.Errorf("%w: put %s", ErrCorrupt, h)
 	}
-	if err := dir.Rename(tmp, dir, h.String()); err != nil {
-		_ = dir.Unlink(tmp)
-		return err
-	}
-	return dir.Sync()
+	return installChunk(dir, tmp, h.String())
 }
 
 // Get writes the chunk to w and verifies it against its name. The bytes reach
@@ -462,11 +483,7 @@ func (s *Store) EnsureZero(ctx context.Context, chunkSize int64) error {
 	if err != nil {
 		return err
 	}
-	if err := dir.Rename(tmp, dir, h.String()); err != nil {
-		_ = dir.Unlink(tmp)
-		return err
-	}
-	return dir.Sync()
+	return installChunk(dir, tmp, h.String())
 }
 
 // PublishFirst makes the named manifest current only if there is no current:

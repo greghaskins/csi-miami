@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/greghaskins/csi-miami/internal/intent"
-	"github.com/greghaskins/csi-miami/internal/volume"
 )
 
 // Probed is what the active probe needs of an item: the device a pod's file
@@ -60,7 +59,7 @@ func (p *pass) probeTick() {
 	for _, id := range sortedIDs(p.intents) {
 		in := p.intents[id]
 		res, ok := p.results[id]
-		if !ok || in.Kind != volume.KindVolume || in.Unstaging || !p.stackUp(in, res) {
+		if !ok || in.Unstaging || !p.stackUp(in, res) {
 			continue
 		}
 		if _, leaving := p.unstaging[id]; leaving {

@@ -8,8 +8,7 @@
 #
 #   --image       the driver image: name:tag or name@sha256:<digest>
 #   --nfs-server  an IPv4 address (decision 21); replaces transport.server of
-#                 each remote StorageClass (miami-remote-dir-rwx and the two
-#                 miami-remote-vol-rwo classes). Omitted: the placeholder stays.
+#                 both example StorageClasses. Omitted: the placeholder stays.
 #   --out         an existing, empty directory to write kustomization.yaml in
 #
 # The deploy check (hack/kind.sh) and the end-to-end tests both use it.
@@ -69,7 +68,7 @@ fi
       exit 2
     fi
     echo "patches:"
-    for class in miami-remote-dir-rwx miami-remote-vol-rwo miami-remote-vol-rwo-plain; do
+    for class in miami-remote-vol-rwo miami-remote-vol-rwo-plain; do
       echo "  - target:"
       echo "      kind: StorageClass"
       echo "      name: ${class}"

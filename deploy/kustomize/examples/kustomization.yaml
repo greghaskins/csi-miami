@@ -1,6 +1,5 @@
 # Example StorageClasses, named miami-LOCATION-TYPE-SHARING[-plain] (see the
-# README). Not part of the base. The directory kind is internal (decision 62),
-# so its classes live in the e2e overlay, not here.
+# README). Not part of the base.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

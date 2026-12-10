@@ -11,9 +11,7 @@ import (
 // CSIDriver object.
 const DriverName = "miami.csi.greghaskins.com"
 
-// TopologyKeyNode is the key of the accessible topology a local transport's
-// volume reports, and of the topology segment a node reports: the node's
-// name.
+// TopologyKeyNode is the topology segment a node reports.
 const TopologyKeyNode = DriverName + "/node"
 
 // Identity is the CSI identity service.

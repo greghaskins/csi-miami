@@ -14,7 +14,7 @@ func safeByte(c byte) bool {
 
 // Escape makes a volume ID safe as a file name: every byte outside
 // [A-Za-z0-9._-] becomes %XX with upper-case hex digits, so
-// "directory:pvc-123" becomes "directory%3Apvc-123".
+// "volume:pvc-123" becomes "volume%3Apvc-123".
 func Escape(id string) string {
 	var b strings.Builder
 	for i := 0; i < len(id); i++ {

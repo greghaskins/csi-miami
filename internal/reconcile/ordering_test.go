@@ -45,10 +45,10 @@ func TestAStageSupersedesAnAbandonedUnstage(t *testing.T) {
 	if _, ok := e.intentOf(in.VolumeID); !ok {
 		t.Error("the Stage's record was deleted by the stale Unstage")
 	}
-	if !e.isBind(e.tdir("a"), e.host("a")) {
+	if !e.transportMounted("a") {
 		t.Error("the volume's transport is not mounted")
 	}
-	e.noStageMount(in)
+	e.stageMounted(in)
 }
 
 func TestAPublishSupersedesAnAbandonedUnstage(t *testing.T) {
@@ -149,7 +149,7 @@ func TestUnstageDoesNotDeleteAnIdenticalStageWrittenDuringTheTeardown(t *testing
 	if _, ok := e.intentOf(in.VolumeID); !ok {
 		t.Error("the volume was not kept")
 	}
-	e.noStageMount(in)
+	e.stageMounted(in)
 }
 
 // A Publish recorded after the pass loaded the record is invisible to the
@@ -201,7 +201,7 @@ func TestARequestMadeDuringAPassIsServedByTheNextOne(t *testing.T) {
 	entered := make(chan struct{})
 	gate := make(chan struct{})
 	e.setHook(func(c fake.Call) {
-		if c.Op == fake.OpBind && c.Target == e.tdir("a") {
+		if c.Op == fake.OpMount && c.Target == e.tdir("a") {
 			close(entered)
 			<-gate
 		}
@@ -225,7 +225,7 @@ func TestARequestMadeDuringAPassIsServedByTheNextOne(t *testing.T) {
 	// count can lag the answer by one: wait for it to reach the two passes the
 	// first Stage and the second one's own need.
 	e.waitPasses(done + 2)
-	if !e.isBind(e.tdir("b"), e.host("b")) {
+	if !e.transportMounted("b") {
 		t.Error("the second volume is not staged")
 	}
 }

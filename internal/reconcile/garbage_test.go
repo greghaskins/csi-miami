@@ -3,7 +3,6 @@ package reconcile
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -255,7 +254,7 @@ func TestUnpublishDoesNotUnmountWhatIsNotOurs(t *testing.T) {
 		e.mkTargetParent("pod1")
 		target := e.target("pod1")
 		e.sim.addMount(target, "tmpfs", "t")
-		err := e.r.Unpublish(bg, "directory:pvc-gone", target)
+		err := e.r.Unpublish(bg, "volume:pvc-gone", target)
 		if !errors.Is(err, ErrPublishConflict) {
 			t.Fatalf("Unpublish = %v, want ErrPublishConflict", err)
 		}
@@ -343,11 +342,19 @@ func TestUnpublishThatCannotUnmountReportsAndIsRetriedByLaterPasses(t *testing.T
 	if _, ok := e.r.drops[target]; !ok {
 		t.Fatal("the target was forgotten")
 	}
-	e.sim.FailOp(fake.OpUnmount, target, nil)
+	// If the record vanishes during the retry, its stage is the only
+	// remaining way to identify the busy publish.
+	mustNil(t, "delete intent", e.store.Delete(in.VolumeID))
 	e.pass()
+	e.stageMounted(in)
+	e.sim.FailOp(fake.OpUnmount, target, nil)
+	retry := &request{kind: reqUnpublish, volume: in.VolumeID, target: target, done: make(chan error, 1)}
+	e.r.runPass(bg, []*request{retry})
+	mustNil(t, "retry unpublish", <-retry.done)
 	if _, ok := e.visible(target); ok {
 		t.Error("a later pass did not finish the unpublish")
 	}
+	e.noStageMount(in)
 	if len(e.r.drops) != 0 {
 		t.Errorf("drops = %v", e.r.drops)
 	}
@@ -378,7 +385,7 @@ func TestUnpublishOfATargetAnotherIntentClaimsLeavesItMounted(t *testing.T) {
 	// Two intents claiming one path is a fault, but Unpublish must not
 	// unmount a target that some intent still claims.
 	mustNil(t, "save", e.store.Save(other))
-	req := &request{kind: reqUnpublish, volume: "directory:pvc-x", target: target, done: make(chan error, 1)}
+	req := &request{kind: reqUnpublish, volume: "volume:pvc-x", target: target, done: make(chan error, 1)}
 	e.r.runPass(bg, []*request{req})
 	if err := <-req.done; !errors.Is(err, ErrPublishConflict) {
 		t.Errorf("answer = %v, want the conflict, not success", err)
@@ -458,49 +465,6 @@ func TestAStrayReplacedBetweenJudgementAndUnmountIsNotUnmountedByTheOldJudgement
 	}
 }
 
-// ---- the directory item through the reconciler ----
-
-func TestTheItemDirectoryOfALocalVolumeIsCreatedAtStage(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	in := e.vol("a", pvc1)
-	in.EnsureItem = true // the first stage of a local volume (decision 23)
-	mustNil(t, "save", e.store.Save(in))
-	item := filepath.Join(e.host("a"), pvc1)
-	mustNil(t, "remove", os.Remove(item))
-	mustNil(t, "converge", e.converge(in.VolumeID))
-	if fi, err := os.Stat(item); err != nil || !fi.IsDir() {
-		t.Fatalf("the item directory was not created: %v", err)
-	}
-	// The item has converged once: the permission is spent, and a directory
-	// that is missing later is reported, not made again.
-	if rec, _, _ := e.store.Get(in.VolumeID); rec.EnsureItem {
-		t.Error("the permission to create the item directory was not cleared")
-	}
-	mustNil(t, "remove again", os.Remove(item))
-	if err := e.converge(in.VolumeID); !errors.Is(err, ErrItemMissing) {
-		t.Fatalf("a missing directory after the first converge: %v, want ErrItemMissing", err)
-	}
-	if _, err := os.Stat(item); err == nil {
-		t.Fatal("the directory was made again")
-	}
-	mustNil(t, "restore", os.Mkdir(item, 0o750))
-	mustNil(t, "converge", e.converge(in.VolumeID))
-	e.noStageMount(in)
-	// Anything mounted at the stage path is a stage conflict, and is left.
-	e.sim.addMount(in.StagePath, "tmpfs", "t")
-	if err := e.converge(in.VolumeID); !errors.Is(err, ErrStageConflict) {
-		t.Errorf("got %v, want ErrStageConflict", err)
-	}
-	if m, ok := e.visible(in.StagePath); !ok || m.FSType != "tmpfs" {
-		t.Errorf("the mount at the stage path was not left alone: %+v, %v", m, ok)
-	}
-}
-
-// With the record gone, a drop is derived. The stage and the transport are
-// not what it is tested against: it must be a bind of the volume's own
-// directory. Another volume's directory bound over ours, in the same
-// transport, is not ours to remove, and our bind beneath it is left too.
 func TestADerivedDropLeavesAnotherVolumesBindStackedOnOurs(t *testing.T) {
 	t.Parallel()
 	lg, buf := logger()
@@ -510,7 +474,7 @@ func TestADerivedDropLeavesAnotherVolumesBindStackedOnOurs(t *testing.T) {
 	b := e.vol("a", pvc2)
 	target := e.stageAndPublish(a, "pod1", false)
 	mustNil(t, "Stage b", e.r.Stage(bg, b))
-	e.sim.stackBind(e.itemDir("a", pvc2), target)
+	e.sim.stackBind(e.stage(pvc2), target)
 	e.stop()
 	before := len(e.sim.table())
 
@@ -548,7 +512,7 @@ func TestUnpublishLeavesAnotherVolumesBindStackedOnOurs(t *testing.T) {
 	b := e.vol("a", pvc2)
 	target := e.stageAndPublish(a, "pod1", false)
 	mustNil(t, "Stage b", e.r.Stage(bg, b))
-	e.sim.stackBind(e.itemDir("a", pvc2), target)
+	e.sim.stackBind(e.stage(pvc2), target)
 	e.sim.Reset()
 
 	if err := e.r.Unpublish(bg, a.VolumeID, target); !errors.Is(err, ErrPublishConflict) {
@@ -562,29 +526,18 @@ func TestUnpublishLeavesAnotherVolumesBindStackedOnOurs(t *testing.T) {
 	}
 }
 
-// The wide form is only for a volume with no intent, and still accepts the
-// driver's own bind.
-func TestTheWideFormIsOnlyForAnUnpublishOfAVolumeWithNoIntent(t *testing.T) {
+// Unpublish must match the recorded owner and mount even after the record disappears.
+func TestUnknownVolumeCannotUnpublishAnotherVolumesMount(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.start()
-	a := e.vol("a", pvc1)
-	b := e.vol("a", pvc2)
-	target := e.stageAndPublish(a, "pod1", false)
-	mustNil(t, "Stage b", e.r.Stage(bg, b))
-
-	// b has an intent and the target is a's: not a bind of b's directory.
-	if err := e.r.Unpublish(bg, b.VolumeID, target); !errors.Is(err, ErrPublishConflict) {
-		t.Fatalf("Unpublish by a volume that does not own it = %v, want ErrPublishConflict", err)
+	in := e.vol("a", pvc1)
+	target := e.stageAndPublish(in, "pod1", false)
+	mustNil(t, "delete", e.store.Delete(in.VolumeID))
+	if err := e.r.Unpublish(bg, "volume:"+pvc2, target); !errors.Is(err, ErrPublishConflict) {
+		t.Fatalf("Unpublish = %v, want ErrPublishConflict", err)
 	}
 	if _, ok := e.visible(target); !ok {
-		t.Fatal("the target was unmounted")
-	}
-	// A volume with no intent has nothing to compare with: the wide form. The
-	// record that claimed the target is gone (unstaged, or removed by hand).
-	mustNil(t, "delete", e.store.Delete(a.VolumeID))
-	mustNil(t, "Unpublish", e.r.Unpublish(bg, "directory:pvc-unknown", target))
-	if _, ok := e.visible(target); ok {
-		t.Error("the wide form did not unmount the driver's own bind")
+		t.Error("another volume's mount was removed")
 	}
 }

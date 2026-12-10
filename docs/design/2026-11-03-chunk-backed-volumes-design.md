@@ -67,7 +67,8 @@ Three principles join the brief's section 3:
    most one generation interval of writes, never consistency.
 6. Metadata write throughput at local-disk speed for RWO volumes.
 7. Volumes larger than a node's disk.
-8. The M1 directory item kept as it is, for shared plain directories.
+8. The M1 directory item kept as it is, for shared plain directories
+   (historical goal, superseded by [decision 70](#decision-70)).
 
 **Non-goals**
 
@@ -227,28 +228,26 @@ its upgrade rule is "at the next stage of that volume" (decision 41).
 
 ### 4.1 Item kinds
 
-Two implementations behind one driver:
+The original M2 design had two implementations. [Decision 70](#decision-70)
+retires the M1 directory item and leaves `volume` as the sole CSI kind.
 
 | Kind | What it is | Sharing | Encryption | Where the live data is |
 |---|---|---|---|---|
-| `directory` | M1's item: a subdirectory of the transport bound straight into the pod | RWX (and RWO by attach only, as M1) | none | on the NAS |
+| `directory` (retired) | M1's item: a subdirectory of the transport bound straight into the pod | RWX (and RWO by attach only, as M1) | none | on the NAS |
 | `volume` | this document: ext4 over dm-crypt over a chunk-backed block device | RWO strong; RWX by re-export (M3) | LUKS2, on by default | on the node, with generations on the NAS |
 
-The README's "opaque blobs" row becomes a layout on a `volume` (section 5.4).
+Section 5.4's original blob layout is superseded by decision 61.
 The brief's "image" item (ext4 over a loop over a file on the NAS) is not
 built; every reason to want it is served by `volume`.
 
 A `volume` requires a remote transport (`nfs3` today): a chunk store on a
 `local` transport would be a backup of node-local data on the same node, which
 is meaningless, so `kind: volume` with `transport.kind: local` is
-`InvalidArgument` at `CreateVolume`. The `local` transport stays for directory
-items.
+`InvalidArgument` at `CreateVolume`.
 
 StorageClass names keep decision 35's shape, `miami-<location>-<type>-<sharing>`,
-with type `dir` or `vol`. Encryption is the default for `vol`, so the suffix
-flips: a `vol` class with `encryption: "off"` carries `-plain`
-(`miami-remote-vol-rwo-plain`); a `dir` class has no encryption capability and
-no suffix. Decision 35's `-crypt` token is withdrawn before it was ever used.
+with type `vol`. Encryption is the default. A class with `encryption: "off"`
+carries the `-plain` suffix (`miami-remote-vol-rwo-plain`).
 
 ### 4.2 The chunk store on the transport
 
@@ -765,7 +764,8 @@ into section 4; 54 to 60 record where the merged code settled a point the design
 left open or put differently; 61 to 63 are the owner's decisions after the
 milestone closed (2026-11-07): the volume and the blob store are the two kinds
 applications choose, the directory kind is internal, and the `local` transport
-is retired.
+is retired. [Decision 70](#decision-70) supersedes 62 and records the
+retirement of the last CSI kind that accepted the `local` transport.
 
 36. **The `volume` kind replaces the image item.** Ext4 over dm-crypt over a
     chunk-backed nbd device whose live data is on the node and whose
@@ -940,13 +940,14 @@ is retired.
     which only the driver's own manifests set (today the end-to-end overlay;
     blobd's may later). The examples carry no directory class. Directory
     volumes that already exist keep staging, publishing and deleting. The
-    `miami lock` helper stays with it.
+    `miami lock` helper stays with it. Superseded by [decision 70](#decision-70).
 63. **The `local` transport is retired** (removes a dimension of brief 4.1).
     Nothing uses a directory on a node's own disk, and the role of a node-local
     class passes to volumes, which are NAS-backed and so can move between nodes.
     The code, the `miami-local-dir-rwo` example and the controller's
     "local volumes are not deleted" exception go in a follow-up change; until
-    then a `local` class works for the directory kind only.
+    then a `local` class works for the directory kind only. See
+    [decision 70](#decision-70) for the CSI removal and remaining transport code.
 64. **A rollback guard keeps a per-volume high-water mark outside the store**
     (adds to 4.2 and 4.7; `2026-11-07-rollback-guard-design.md`). The newest
     published generation is recorded on the PV as
@@ -1085,6 +1086,21 @@ is retired.
     next stage, so a volume staged before the release passes discards only
     once it is staged again.
 
+70. <a id="decision-70"></a>**Retire the directory volume kind** (owner decision,
+    2026-12-07, supersedes 62). The owner's request was *Remove support for the
+    “directory” volume kind. Keep only the volume kind (chunk backed NBD).*
+    This removes the internal directory item as well as its StorageClass opt-in.
+    The only CSI kind is `volume`, backed by chunks on NFSv3 and served over NBD.
+    The local-directory StorageClass and its special delete behavior are gone.
+    The transport package still contains a local bind-mount implementation.
+    [Implementation PR #135](https://github.com/greghaskins/csi-miami/pull/135).
+
+    Decision 61 places blobd's objects in the chunk store. Its design must
+    specify how replicas access that store. M3 must specify how a non-holder
+    node mounts the holder's re-export. Those designs and any future file
+    share must provide their own access paths now that the directory item is
+    retired. The standalone `miami lock` helper still works on a mounted export.
+
 ## 7. Milestones
 
 1. **M2, chunk-backed volumes, RWO.** Gates first: (a) the block server's
@@ -1119,16 +1135,18 @@ is retired.
    Ubuntu-class kernels on both architectures; the latter two only for an
    encrypted volume), systemd as the host's init with its private socket
    mountable, and a writable cache directory. `FIFREEZE` is not probed: a
-   freeze that fails fails that generation. A node missing one serves directory
-   items only. The e2e harness runs on kind nodes, which run systemd and share
-   the runner's kernel, so the runner must have the `nbd` module; verifying
-   that on both runner architectures is the first task of the plan.
+   freeze that fails fails that generation. A node missing a prerequisite for
+   the requested volume cannot stage it. The e2e harness runs on kind nodes,
+   which run systemd and share the runner's kernel, so the runner must have
+   the `nbd` module. Verifying that on both runner architectures is the first
+   task of the plan.
    First consumers, in a deployment's own spec: a budgeting application, a
    home-automation server, then an agent session workspace on the scratch
    export.
-2. **M3, RWX by re-export** (4.8), with readers mounting read-only; the holder
-   kill e2e with remote writers. The content-addressed store's application
-   moves to a `volume` here or in M2 as its deployment prefers.
+2. **M3, RWX by re-export** (4.8), with readers mounting read-only and a
+   holder-kill e2e with remote writers. The design of the non-holder mount
+   path remains open. Blobd's separate design covers replica access to the
+   chunk store (decisions 61 and [70](#decision-70)).
 3. **M4, snapshots and clones.** A Kubernetes `VolumeSnapshot` is "publish a
    generation now and pin it from pruning"; a volume created from a snapshot
    starts from that manifest. CSI's snapshot and clone capabilities, no new

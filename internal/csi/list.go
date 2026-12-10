@@ -2,6 +2,7 @@ package csi
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -10,11 +11,12 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/greghaskins/csi-miami/internal/kube"
 	"github.com/greghaskins/csi-miami/internal/volume"
 )
 
 // ListVolumes lists the volumes it can see on the transports this controller
-// has mounted, as "directory:<name>". It is best-effort, and meant for
+// has mounted, as "volume:<name>". It is best-effort, and meant for
 // operators and for the CSI sanity suite, not for anything that must be
 // complete:
 //
@@ -24,7 +26,8 @@ import (
 //     CreateVolume or DeleteVolume for a transport.
 //   - It looks at two levels below each transport: the directories there, and
 //     the directories inside those that are not themselves volumes. A
-//     directory is reported when its name is a PV name (pvc-<uuid>), the only
+//     candidate must match a created volume or a supported PV before it can
+//     be listed. A candidate name must be a PV name (pvc-<uuid>), the only
 //     shape a volume name has; any other directory is a subdir element and is
 //     entered, never reported. Volumes under a subdir of more than one element
 //     are not found. What is inside a volume is its owner's data and is not
@@ -81,7 +84,18 @@ func (c *Controller) ListVolumes(ctx context.Context, req *csi.ListVolumesReques
 	results := make(chan scanned, len(mountPoints))
 	for _, mp := range mountPoints {
 		go func() {
-			found, err := blocking(lctx, &c.ops, mp, mp, func() ([]string, error) { return c.scan(mp), nil })
+			found, err := blocking(lctx, &c.ops, mp, mp, func() ([]string, error) {
+				var names []string
+				for _, dir := range c.scan(mp) {
+					if lctx.Err() != nil {
+						break
+					}
+					if c.isVolumeDirectory(lctx, dir) {
+						names = append(names, filepath.Base(dir))
+					}
+				}
+				return names, nil
+			})
 			results <- scanned{mp, found, err}
 		}()
 	}
@@ -111,28 +125,52 @@ func (c *Controller) ListVolumes(ctx context.Context, req *csi.ListVolumesReques
 	resp := &csi.ListVolumesResponse{}
 	for _, n := range sorted {
 		resp.Entries = append(resp.Entries, &csi.ListVolumesResponse_Entry{
-			Volume: &csi.Volume{VolumeId: volume.ID{Kind: volume.KindDirectory, Name: n}.String()},
+			Volume: &csi.Volume{VolumeId: volume.ID{Kind: volume.KindVolume, Name: n}.String()},
 		})
 	}
 	return resp, nil
 }
 
-// volumeNames returns the names of the volumes at the first and second level
+// isVolumeDirectory verifies a candidate against the PV or, while the
+// provisioner is creating the PV, this controller's successful CreateVolume.
+// Legacy directory volumes have the same backing directory names.
+func (c *Controller) isVolumeDirectory(ctx context.Context, dir string) bool {
+	id := volume.ID{Kind: volume.KindVolume, Name: filepath.Base(dir)}
+	var vc volume.Context
+	pv, err := c.pvs.GetPV(ctx, id.Name)
+	switch {
+	case err == nil:
+		vc, err = contextOfPVFor(pv, id, false)
+	case errors.Is(err, kube.ErrNotFound):
+		created, ok := c.seen.get(id.Name)
+		if !ok {
+			return false
+		}
+		vc, err = volume.DecodeContext(created.context)
+	}
+	if err != nil {
+		return false
+	}
+	expected, err := vc.Dir(c.root, id)
+	return err == nil && expected == dir
+}
+
+// volumePaths returns the paths of the volumes at the first and second level
 // of the transport mounted at dir: directories named like a PV (pvc-<uuid>),
 // which is the only shape a volume has. A directory with any other name is a
 // subdir element and is entered for the level below; a PV-named directory is
 // not entered, because what is inside it is its owner's data. A directory that
 // cannot be read is skipped: the listing is best-effort.
-func volumeNames(dir string) []string {
+func volumePaths(dir string) []string {
 	var out []string
 	for _, first := range subdirectories(dir) {
 		if volume.IsPVName(first) {
-			out = append(out, first)
+			out = append(out, filepath.Join(dir, first))
 			continue
 		}
 		for _, second := range subdirectories(filepath.Join(dir, first)) {
 			if volume.IsPVName(second) {
-				out = append(out, second)
+				out = append(out, filepath.Join(dir, first, second))
 			}
 		}
 	}

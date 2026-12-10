@@ -7,22 +7,18 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Kind is the kind of item a volume is. Adding a kind means adding a
-// constant here and listing it in Valid.
+// Kind identifies the backing format in a volume ID.
 type Kind string
-
-// KindDirectory is a directory on a transport.
-const KindDirectory Kind = "directory"
 
 // KindVolume is a chunk-backed block volume kept on a remote transport.
 const KindVolume Kind = "volume"
 
+// ErrDirectoryRetired identifies a handle issued by the former directory backend.
+var ErrDirectoryRetired = invalid("the directory volume kind was retired. Use CSI Miami v0.1.2 to migrate the files and unstage the old volume")
+
 const (
 	// maxNameLen is the room reserved for a volume name, in bytes, when
-	// sizing a subdir (see maxSubdirLen) and the ceiling checked against a
-	// kind by TestNameLimitFitsEveryKind: with the longest kind, "directory:",
-	// the ID is then exactly maxIDLen. The names actually accepted are the 40
-	// bytes of pvc-<uuid>.
+	// sizing a subdir. Provisioner-generated names use 40 bytes.
 	maxNameLen = 118
 
 	// maxIDLen is the longest volume ID CSI allows, in bytes.
@@ -36,12 +32,7 @@ func IsPVName(name string) bool { return pvNameShape.MatchString(name) }
 
 // Valid reports whether k is a kind this driver knows.
 func (k Kind) Valid() bool {
-	switch k {
-	case KindDirectory, KindVolume:
-		return true
-	default:
-		return false
-	}
+	return k == KindVolume
 }
 
 func invalid(msg string) error {
@@ -62,8 +53,11 @@ func (id ID) String() string {
 // Validate reports whether the ID is well formed. The error carries the
 // gRPC code InvalidArgument.
 func (id ID) Validate() error {
+	if id.Kind == "directory" && IsPVName(id.Name) {
+		return ErrDirectoryRetired
+	}
 	if !id.Kind.Valid() {
-		return invalid("volume ID kind is not a known kind (directory or volume)")
+		return invalid("volume ID kind must be volume")
 	}
 	return validateName(id.Name)
 }

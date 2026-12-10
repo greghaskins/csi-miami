@@ -12,7 +12,6 @@ import (
 	"github.com/greghaskins/csi-miami/internal/chunk"
 	"github.com/greghaskins/csi-miami/internal/kube"
 	"github.com/greghaskins/csi-miami/internal/sizerec"
-	"github.com/greghaskins/csi-miami/internal/volume"
 )
 
 // ControllerExpandVolume raises the size of a volume of kind volume. The size
@@ -29,8 +28,6 @@ import (
 // attributes' size and the current manifest's. The current size here is the
 // larger of the attributes' and the record: a controller that restarted, or a
 // second request after the first one's PV was edited, can never lower it.
-//
-// A directory has no size to change: its calls stay Unimplemented.
 func (c *Controller) ControllerExpandVolume(ctx context.Context, req *csi.ControllerExpandVolumeRequest) (*csi.ControllerExpandVolumeResponse, error) {
 	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "volume ID is required")
@@ -38,9 +35,6 @@ func (c *Controller) ControllerExpandVolume(ctx context.Context, req *csi.Contro
 	id, err := parseVolumeID(req.GetVolumeId())
 	if err != nil {
 		return nil, status.Error(codes.NotFound, "no such volume")
-	}
-	if id.Kind != volume.KindVolume {
-		return nil, status.Error(codes.Unimplemented, "only a volume of kind volume can be expanded")
 	}
 	r := req.GetCapacityRange()
 	if r.GetRequiredBytes() <= 0 {
@@ -50,7 +44,7 @@ func (c *Controller) ControllerExpandVolume(ctx context.Context, req *csi.Contro
 		return nil, err
 	}
 	if vc := req.GetVolumeCapability(); vc != nil {
-		if p := capabilityProblemFor(id.Kind, vc); p != "" {
+		if p := capabilityProblem(vc); p != "" {
 			return nil, status.Error(codes.InvalidArgument, p)
 		}
 	}

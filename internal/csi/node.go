@@ -18,7 +18,6 @@ import (
 	"github.com/greghaskins/csi-miami/internal/intent"
 	"github.com/greghaskins/csi-miami/internal/mount"
 	"github.com/greghaskins/csi-miami/internal/reconcile"
-	"github.com/greghaskins/csi-miami/internal/transport"
 	"github.com/greghaskins/csi-miami/internal/volume"
 )
 
@@ -178,9 +177,17 @@ func requireID(s string) (volume.ID, error) {
 	if s == "" {
 		return volume.ID{}, invalidf("volume_id is required")
 	}
+	return volume.ParseID(s)
+}
+
+// parseStagedID reports NotFound for RPCs that look up an existing stage.
+func parseStagedID(s string) (volume.ID, error) {
 	id, err := volume.ParseID(s)
+	if errors.Is(err, volume.ErrDirectoryRetired) {
+		return volume.ID{}, status.Error(codes.NotFound, status.Convert(err).Message())
+	}
 	if err != nil {
-		return volume.ID{}, err
+		return volume.ID{}, status.Errorf(codes.NotFound, "volume %q is not staged on this node", s)
 	}
 	return id, nil
 }
@@ -209,8 +216,8 @@ func (n *Node) NodeGetInfo(context.Context, *csi.NodeGetInfoRequest) (*csi.NodeG
 }
 
 // singleCapability checks the one capability of a node request.
-func singleCapability(kind volume.Kind, c *csi.VolumeCapability) error {
-	if p := capabilityProblemFor(kind, c); p != "" {
+func singleCapability(c *csi.VolumeCapability) error {
+	if p := capabilityProblem(c); p != "" {
 		return invalidf("volume_capability: %s", p)
 	}
 	return nil
@@ -259,10 +266,8 @@ func keysOf(secrets map[string]string) (reconcile.Keys, error) {
 	return k, nil
 }
 
-// NodeStageVolume records the volume as staged and waits for it to be staged
-// (its transport mounted and its directory present; no mount is made at the
-// stage path). A repeat with the same context and stage path is a
-// success, and with another one is AlreadyExists.
+// NodeStageVolume records the volume and waits for its ext4 file system to
+// be mounted at the staging path.
 func (n *Node) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
 	id, err := requireID(req.GetVolumeId())
 	if err != nil {
@@ -275,7 +280,7 @@ func (n *Node) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequ
 	if capability == nil {
 		return nil, invalidf("volume_capability is required")
 	}
-	if err := singleCapability(id.Kind, capability); err != nil {
+	if err := singleCapability(capability); err != nil {
 		return nil, err
 	}
 	vc, err := volume.DecodeContext(req.GetVolumeContext())
@@ -306,13 +311,6 @@ func (n *Node) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequ
 	if ok && (!prev.Context().Equal(vc) || prev.StagePath != in.StagePath) {
 		return nil, status.Errorf(codes.AlreadyExists, "volume %s is already staged with another volume context or staging path", in.VolumeID)
 	}
-	// The node may create a local volume's directory at its first stage
-	// (decision 23) and never after: a retried stage keeps what the record has.
-	if ok {
-		in.EnsureItem = prev.EnsureItem
-	} else {
-		in.EnsureItem = vc.Transport.Kind == transport.KindLocal
-	}
 	keys, err := keysOf(req.GetSecrets())
 	if err != nil {
 		return nil, err
@@ -324,9 +322,8 @@ func (n *Node) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequ
 	return &csi.NodeStageVolumeResponse{}, nil
 }
 
-// NodeUnstageVolume unmounts the volume's publishes (nothing is mounted at the
-// stage path, except a bind left by an earlier build, which goes too) and
-// forgets it. A volume that is not staged is already unstaged.
+// NodeUnstageVolume removes publish binds, tears down the staged device and
+// forgets the intent once its writes have reached the store.
 func (n *Node) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
 	id, err := requireID(req.GetVolumeId())
 	if err != nil {
@@ -359,11 +356,11 @@ func (n *Node) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolume
 		return nil, invalidf("volume_capability is required")
 	}
 	// An ID this driver could not have issued names no staged volume.
-	id, err := volume.ParseID(req.GetVolumeId())
+	id, err := parseStagedID(req.GetVolumeId())
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "volume %q is not staged on this node", req.GetVolumeId())
+		return nil, err
 	}
-	if err := singleCapability(id.Kind, capability); err != nil {
+	if err := singleCapability(capability); err != nil {
 		return nil, err
 	}
 
@@ -423,9 +420,7 @@ func (n *Node) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublishVo
 }
 
 // NodeGetVolumeStats reports the capacity and inode usage of one of a staged
-// volume's publish targets. The stage path is not a mount (a directory volume
-// makes none there, and kubelet asks with the pod's path anyway), so it is
-// NotFound like any path that is not a publish target. A volume that is not
+// volume's publish targets. A volume that is not
 // staged is NotFound. A file system that cannot be read
 // (a statfs that fails or times out) fails the call with the code of its class
 // (DeadlineExceeded for a timeout, Unavailable for a busy path, Internal for
@@ -441,17 +436,16 @@ func (n *Node) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVolumeSta
 	if req.GetVolumePath() == "" {
 		return nil, invalidf("volume_path is required")
 	}
-	notFound := status.Errorf(codes.NotFound, "volume %q is not staged on this node, or has no such path", req.GetVolumeId())
-	id, err := volume.ParseID(req.GetVolumeId())
+	id, err := parseStagedID(req.GetVolumeId())
 	if err != nil {
-		return nil, notFound
+		return nil, err
 	}
 	rec, ok, err := n.rec.Get(id.String())
 	if err != nil {
 		return nil, nodeStatus(fmt.Errorf("%w: reading the record of %s: %w", reconcile.ErrIntentsUnknown, id, err))
 	}
 	if !ok || !hasPath(rec, req.GetVolumePath()) {
-		return nil, notFound
+		return nil, status.Errorf(codes.NotFound, "volume %q is not staged on this node, or has no such path", req.GetVolumeId())
 	}
 
 	sctx, cancel := context.WithTimeout(ctx, n.deadline)
@@ -462,9 +456,7 @@ func (n *Node) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVolumeSta
 		return nil, nodeStatus(fmt.Errorf("volume stats of %s: %w", id, err))
 	}
 	resp := &csi.NodeGetVolumeStatsResponse{Usage: usageOf(st)}
-	// The condition is the active probe's verdict on the volume's device. A
-	// directory volume has no probe and reports normal. The alpha API is
-	// read by the kubelet only with the CSIVolumeHealth gate on.
+	// The condition is the active probe's verdict on the volume's device.
 	if c, ok := n.rec.(conditioner); ok {
 		abnormal, msg := c.VolumeCondition(id.String())
 		resp.VolumeCondition = &csi.VolumeCondition{Abnormal: abnormal, Message: msg}
@@ -508,10 +500,12 @@ type conditioner interface {
 // The size is rounded up to whole chunks. A size below the volume's current
 // one (the larger of the context's and any earlier growth) is OutOfRange; a
 // size equal to it is a success that still runs a pass, which finishes a grow
-// that was interrupted. It returns the size the volume has. A directory has
-// no size: Unimplemented.
+// that was interrupted. It returns the size the volume has.
 func (n *Node) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVolumeRequest) (*csi.NodeExpandVolumeResponse, error) {
-	id, err := requireID(req.GetVolumeId())
+	if req.GetVolumeId() == "" {
+		return nil, invalidf("volume_id is required")
+	}
+	id, err := parseStagedID(req.GetVolumeId())
 	if err != nil {
 		return nil, err
 	}
@@ -524,9 +518,6 @@ func (n *Node) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVolumeRe
 	}
 	if _, err := requiredBytes(r); err != nil {
 		return nil, err
-	}
-	if id.Kind != volume.KindVolume {
-		return nil, status.Error(codes.Unimplemented, "only a volume of kind volume can be expanded")
 	}
 	in, ok, err := n.rec.Get(id.String())
 	if err != nil {

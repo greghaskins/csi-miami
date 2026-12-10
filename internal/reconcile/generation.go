@@ -187,7 +187,7 @@ func (p *pass) generationTick() {
 	for _, id := range sortedIDs(p.intents) {
 		in := p.intents[id]
 		res, ok := p.results[id]
-		if !ok || in.Kind != volume.KindVolume || in.Unstaging || !p.stackUp(in, res) {
+		if !ok || in.Unstaging || !p.stackUp(in, res) {
 			continue
 		}
 		if _, leaving := p.unstaging[id]; leaving {

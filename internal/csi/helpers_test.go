@@ -47,12 +47,10 @@ func (s *syncBuffer) String() string {
 }
 
 // env is a controller over a temporary transports root, a fake mounter that
-// records instead of mounting, and a fake PV reader. Its local transport
-// points at host, another temporary directory.
+// records instead of mounting, and a fake PV reader.
 type env struct {
 	t       *testing.T
 	root    string
-	host    string
 	mounter *simMounter
 	pvs     *kubefake.Reader
 	ctrl    *Controller
@@ -73,17 +71,16 @@ func newEnv(t *testing.T) *env {
 	e := &env{
 		t:       t,
 		root:    resolved(t, t.TempDir()),
-		host:    resolved(t, t.TempDir()),
 		mounter: &simMounter{Mounter: &fake.Mounter{}},
 		pvs:     &kubefake.Reader{},
 		logs:    &syncBuffer{},
 	}
 	ctrl, err := NewController(ControllerOptions{
-		AllowDirectoryKind: true,
-		Root:               e.root,
-		Mounter:            e.mounter,
-		PVs:                e.pvs,
-		Log:                slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+
+		Root:    e.root,
+		Mounter: e.mounter,
+		PVs:     e.pvs,
+		Log:     slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -94,14 +91,12 @@ func newEnv(t *testing.T) *env {
 
 // nfsSpec is the env's transport: an NFSv3 export that the fake mounter
 // "mounts" by recording the call, which leaves a plain directory at the mount
-// point for the controller to work in. A local transport is not created by the
-// controller at all (decision 23), so it is the nfs3 transport that exercises
-// the directories.
+// point for the controller to work in.
 var nfsSpec = transport.Spec{Kind: transport.KindNFS3, Server: "192.0.2.10", Export: "/export/data"}
 
 func (e *env) spec() transport.Spec { return nfsSpec }
 
-// mountDir is where the local transport is mounted.
+// mountDir is where the NFS transport is mounted.
 func (e *env) mountDir() string {
 	e.t.Helper()
 	d, err := e.spec().MountPoint(e.root)
@@ -115,7 +110,7 @@ func (e *env) mountDir() string {
 // key, value pairs.
 func (e *env) params(extra ...string) map[string]string {
 	p := map[string]string{
-		"kind":             "directory",
+		"kind":             "volume",
 		"transport.kind":   "nfs3",
 		"transport.server": "192.0.2.10",
 		"transport.export": "/export/data",
@@ -133,26 +128,22 @@ func mountCap(mode csi.VolumeCapability_AccessMode_Mode) *csi.VolumeCapability {
 	}
 }
 
-func rwx() []*csi.VolumeCapability {
-	return []*csi.VolumeCapability{mountCap(csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER)}
-}
-
-func onNode(node string) *csi.TopologyRequirement {
-	return &csi.TopologyRequirement{Preferred: []*csi.Topology{{Segments: map[string]string{TopologyKeyNode: node}}}}
+func rwo() []*csi.VolumeCapability {
+	return []*csi.VolumeCapability{mountCap(csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER)}
 }
 
 // localParams are StorageClass parameters for a local transport.
 func (e *env) localParams() map[string]string {
-	return map[string]string{"kind": "directory", "transport.kind": "local", "transport.path": e.host}
+	return map[string]string{"kind": "volume", "transport.kind": "local", "transport.path": "/export"}
 }
 
 // createReq is a valid CreateVolume request for the nfs3 transport.
 func (e *env) createReq(name string, extra ...string) *csi.CreateVolumeRequest {
 	return &csi.CreateVolumeRequest{
-		Name:                      name,
-		VolumeCapabilities:        rwx(),
-		Parameters:                e.params(extra...),
-		AccessibilityRequirements: onNode("node-a"),
+		Name:               name,
+		VolumeCapabilities: rwo(),
+		Parameters:         e.params(extra...),
+		CapacityRange:      &csi.CapacityRange{RequiredBytes: 1 << 30},
 	}
 }
 

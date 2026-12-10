@@ -18,7 +18,6 @@ import (
 	"github.com/greghaskins/csi-miami/internal/kube"
 	"github.com/greghaskins/csi-miami/internal/observe"
 	"github.com/greghaskins/csi-miami/internal/safefs"
-	"github.com/greghaskins/csi-miami/internal/transport"
 	"github.com/greghaskins/csi-miami/internal/volume"
 )
 
@@ -32,9 +31,8 @@ import (
 // The request carries only the volume ID, so the transport and subdirectory
 // come from the PV of that name, read through kube.PVReader:
 //
-//   - A volume ID that does not parse is one this driver could not have
-//     issued: nothing of ours can be at it, so the answer is success, and the
-//     request is logged. Nothing is deleted.
+//   - A retired directory handle or malformed ID is logged and acknowledged.
+//     Any backing files are left in place.
 //
 //   - No PV of that name: success, logged at warning. From Kubernetes 1.31 the
 //     PV outlives DeleteVolume, so on those clusters this means the volume was
@@ -48,11 +46,6 @@ import (
 //     statement of where the directory is, so a PV that cannot be trusted
 //     means the location is unknown.
 //
-//   - A PV of a local transport: success, logged at warning, nothing deleted.
-//     The directory is on the disk of the node the volume was for, which the
-//     controller cannot reach; it remains there until the node-local tier
-//     (M4) removes it. That is a documented limitation (decision 23).
-//
 // Then, for an nfs3 volume, the transport is mounted, and the directory is
 // removed under the guards of removeItemDir. A directory that is already gone
 // is success, which makes the call idempotent.
@@ -60,9 +53,13 @@ func (c *Controller) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequ
 	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "volume ID is required")
 	}
-	id, err := parseVolumeID(req.GetVolumeId())
+	id, err := volume.ParseID(req.GetVolumeId())
 	if err != nil {
-		c.log.Warn("delete of a volume ID this driver could not have issued; nothing deleted", "volume_id", req.GetVolumeId())
+		if errors.Is(err, volume.ErrDirectoryRetired) {
+			c.log.Warn("delete of a retired directory volume leaves its files in place. Locate them using the old PV's miami/transport.export or miami/transport.path, miami/subdir and PV name", "volume_id", req.GetVolumeId())
+		} else {
+			c.log.Warn("delete of an unsupported volume ID; nothing deleted", "volume_id", req.GetVolumeId())
+		}
 		return &csi.DeleteVolumeResponse{}, nil
 	}
 
@@ -91,15 +88,6 @@ func (c *Controller) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequ
 		return nil, unavailable("the PV of volume %q cannot be trusted, so nothing is deleted: %v", id.Name, err)
 	}
 
-	// A local volume's directory is on the disk of the node it was for, which
-	// the controller cannot reach: nothing is deleted and the call succeeds, as
-	// it does without a PV, with the same limitation (decision 23).
-	if vctx.Transport.Kind == transport.KindLocal {
-		c.log.Warn("the directory of a local volume is on its node's disk and is not removed; it remains until the node-local tier deletes it", "volume_id", id.String())
-		c.seen.forget(id.Name)
-		return &csi.DeleteVolumeResponse{}, nil
-	}
-
 	tr, err := c.mounts.ensure(ctx, vctx.Transport)
 	if err != nil {
 		return nil, err
@@ -109,10 +97,8 @@ func (c *Controller) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequ
 		return nil, unavailable("the directory of volume %q cannot be computed, so nothing is deleted: %v", id.Name, err)
 	}
 
-	if vctx.Kind == volume.KindVolume {
-		if err := c.refuseHeldVolume(ctx, id, dir, pv); err != nil {
-			return nil, err
-		}
+	if err := c.refuseHeldVolume(ctx, id, dir, pv); err != nil {
+		return nil, err
 	}
 
 	removed, err := blocking(ctx, &c.ops, tr.Dir(), dir, func() (bool, error) {
@@ -124,9 +110,7 @@ func (c *Controller) DeleteVolume(ctx context.Context, req *csi.DeleteVolumeRequ
 		}
 		return nil, asStatus(err)
 	}
-	if vctx.Kind == volume.KindVolume {
-		c.removeHolderFiles(dir, id.Name)
-	}
+	c.removeHolderFiles(dir, id.Name)
 	c.seen.forget(id.Name)
 	c.log.Info("volume deleted", "volume_id", id.String(), "directory_existed", removed)
 	return &csi.DeleteVolumeResponse{}, nil

@@ -24,16 +24,7 @@ import (
 //  (a) It is strictly below Options.StageRoot, it is visible, and it is
 //      neither a volume's stage path nor inside one. StageRoot is the
 //      driver's own staging directory, so nothing else has business mounting
-//      there; the mount at StageRoot itself is never touched. The driver makes
-//      no mount at a directory volume's stage path, so every mount below the
-//      staging root is a stray; one at exactly a live stage path, or inside
-//      one, is nevertheless left and reported (ErrStageConflict for the
-//      volume), because the driver cannot show that it made it or that it
-//      holds nothing a pod needs, and what it did not make is not its to
-//      remove.
-//      The one exception is a bind of the volume's own directory, which an
-//      earlier build made: the item recognises it and unmounts it (see
-//      internal/item/directory).
+//      there. Live stage mounts and mounts inside them are protected.
 //
 //  (b) It is at exactly a publish target that no intent claims now and that
 //      the reconciler has reason to believe it made: the target was named by
@@ -44,7 +35,7 @@ import (
 //      mount there too, and a mount at a path the reconciler never heard of
 //      is not its to remove. The previous pass's targets live in memory only,
 //      so a restart forgets them: that leaves a leak where the alternative is
-//      a wrong unmount, and kubelet's own retry of the Unpublish repairs it.
+//      a wrong unmount.
 //
 //  (c) It is a transport (a mount at exactly <TransportsRoot>/transports/<x>)
 //      that no intent references, that nothing else is mounted from, and that
@@ -136,8 +127,10 @@ func (p *pass) collectGarbage(batch []*request, failuresClean bool) {
 		if in, known := p.intents[req.volume]; known {
 			d.itemDir = r.itemDirOf(in)
 			d.tdir = r.transportDirOf(in)
-		} else {
-			d.wide = true // no intent: nothing says which directory it should be a bind of
+		} else if prior := r.drops[req.target]; prior.volume == req.volume {
+			d.itemDir, d.tdir = prior.itemDir, prior.tdir
+		} else if prev, ok := r.lastTargets[req.target]; ok && prev.volume == req.volume {
+			d.itemDir, d.tdir = prev.itemDir, prev.tdir
 		}
 		r.drops[req.target] = d
 	}
@@ -251,8 +244,7 @@ func (p *pass) unmountRounds(claimedStage func(string) bool) (observe.Table, map
 // unmountCandidate unmounts one candidate. A stray below the staging root is
 // unmounted outright (the area is the driver's own). A publish target goes
 // through the same ownership check as an unstage (publishOwnership): it is
-// unmounted, once, only if it is a bind of the volume's directory in its
-// transport, whether it was named by an Unpublish or found by comparing
+// unmounted, once, only if it is a bind of the volume's stage mount, whether it was named by an Unpublish or found by comparing
 // passes. Anything else, a foreign mount at the target or one stacked on our
 // bind, is ErrPublishConflict and is left.
 func (p *pass) unmountCandidate(c candidate) error {
@@ -261,10 +253,7 @@ func (p *pass) unmountCandidate(c candidate) error {
 		return r.m.Unmount(p.ctx, c.path, 0, c.id)
 	}
 	if c.drop.tdir != "" {
-		// Judged only with the transport mounted: without it the directory
-		// resolves to whatever holds the transports root, and a bind of the
-		// volume would be taken for a foreign mount. That is a transient the
-		// next pass repairs, not a conflict, and the drop is kept.
+		// Hold the drop for retry while the backing store is absent.
 		t, err := r.observe(p.ctx)
 		if err != nil {
 			return fmt.Errorf("%w: %w", item.ErrObserve, err)
@@ -273,7 +262,7 @@ func (p *pass) unmountCandidate(c candidate) error {
 			return err
 		}
 	}
-	owned, what := r.publishOwnership(c.drop.itemDir, c.drop.wide)
+	owned, what := publishOwnership(c.drop.itemDir)
 	return item.UnmountIf(p.ctx, r.m, c.path, owned, what, ErrPublishConflict)
 }
 
@@ -313,66 +302,23 @@ func (r *Reconciler) transportDirOf(in intent.Intent) string {
 	return dir
 }
 
-// transportMounted is ErrTransportUnavailable if nothing is mounted at the
-// transport's mount point tdir, which makes a judgement about the volume's
-// mounts (is this a bind of the volume's directory?) impossible until the next
-// pass has mounted the transport again.
+// transportMounted reports when teardown must wait for the backing store.
 func transportMounted(t observe.Table, tdir string) error {
 	if _, ok := t.At(tdir); ok {
 		return nil
 	}
-	return fmt.Errorf("%w: the transport is not mounted, so the volume's mounts cannot be recognised as the driver's own and are left in place; the next pass mounts it again", ErrTransportUnavailable)
+	return fmt.Errorf("%w: the transport is not mounted; retry after the backing store is mounted", ErrTransportUnavailable)
 }
 
-// publishOwnership is the ownership test for a publish target, and the words
-// for what it should have been. There are two forms, and the second is wider
-// on purpose.
-//
-// The usual form, for teardown, derived drops and an Unpublish of a volume
-// with an intent: the target must be a bind of the volume's directory in its
-// transport (itemDir) as the kernel reports binds (observe.Table.IsBindOf: the
-// same device and root path, or on NFS the directory carried in the mount
-// source), including a directory that has since been removed
-// (observe.Table.IsBindOfIncludingDeleted).
-// It is tested against the item directory and not the stage path so that it
-// holds with the stage gone, and so that a bind of a different volume's
-// directory, stacked on ours or put there by someone else, is not taken for
-// ours. With itemDir unknown ("") nothing is owned.
-//
-// The wide form (wide is set), only for an explicit Unpublish of a volume that
-// has no intent: the target may be a bind of any directory in one of the
-// transports the driver mounts (the same device, with a root inside the
-// transport's). It is wider because nothing identifies the volume any more,
-// and because kubelet asked for exactly that path by name; a mount of any
-// other file system is still not the driver's. It is never used for a drop the
-// reconciler derived, which always knows the volume's directory.
-func (r *Reconciler) publishOwnership(itemDir string, wide bool) (item.Owned, string) {
-	if wide {
-		return r.inTransport, "a bind of a directory in one of the driver's transports"
-	}
-	if itemDir == "" {
-		return func(observe.Table, observe.Mount) (bool, error) { return false, nil },
-			"a bind of the volume's directory (which is not known)"
-	}
-	return item.BindOf(itemDir), "a bind of the volume's directory " + itemDir
-}
-
-// inTransport is the wide form: top is a bind of a directory inside a transport
-// the driver has mounted.
-func (r *Reconciler) inTransport(t observe.Table, top observe.Mount) (bool, error) {
-	base := filepath.Join(r.opts.TransportsRoot, "transports")
-	for _, tm := range t {
-		if filepath.Dir(tm.MountPoint) != base || tm.ID == top.ID {
-			continue
+// publishOwnership recognises a bind of the volume's staged filesystem.
+// With no record or previous claim, there is no known source to compare.
+func publishOwnership(source string) (item.Owned, string) {
+	return func(t observe.Table, top observe.Mount) (bool, error) {
+		if _, mounted := t.At(source); !mounted {
+			return false, nil
 		}
-		if _, visible := t.At(tm.MountPoint); !visible {
-			continue
-		}
-		if tm.Major == top.Major && tm.Minor == top.Minor && rootWithin(tm.Root, top.Root) {
-			return true, nil
-		}
-	}
-	return false, nil
+		return t.IsBindOf(top.MountPoint, source)
+	}, "a bind of the volume's stage mount"
 }
 
 func stillMounted(cands []candidate, path string) bool {
@@ -390,13 +336,21 @@ func (p *pass) candidates(t observe.Table, claimedStage func(string) bool) []can
 	r := p.r
 	seen := map[string]bool{}
 	var out []candidate
+	// A busy publish can outlive its intent. Keep its stage until the publish
+	// unmount succeeds so each retry can verify the bind source.
+	pendingStages := map[string]bool{}
+	for target, drop := range r.drops {
+		if _, mounted := t.At(target); mounted {
+			pendingStages[drop.itemDir] = true
+		}
+	}
 	strays := t.Below(r.opts.StageRoot)
 	if !p.collect {
 		strays = nil // rule (a) is off while any record is unreadable
 	}
 	for _, m := range strays {
 		path := m.MountPoint
-		if seen[path] || claimedStage(path) {
+		if seen[path] || claimedStage(path) || pendingStages[path] {
 			continue
 		}
 		top, visible := t.At(path)

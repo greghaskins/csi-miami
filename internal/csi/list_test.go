@@ -42,8 +42,10 @@ func listIDs(t *testing.T, e *env) []string {
 func TestListVolumes(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
+	// List a new volume before its PV exists and one retained across a restart.
 	e.create(nameB)
-	e.create(nameA)
+	e.pvs.Add(pvFor(e.create(nameA)))
+	e.ctrl.seen.forget(nameA)
 	e.create(nameC, "subdir", "teams")
 	mp := e.mountDir()
 
@@ -60,6 +62,11 @@ func TestListVolumes(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// An old directory PV uses the same naming convention on disk.
+	legacy := pvFor(e.create("pvc-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"))
+	legacy.VolumeHandle = "directory:" + legacy.Name
+	legacy.VolumeAttributes["miami/kind"] = "directory"
+	e.pvs.Add(legacy)
 	// Before the table shows the transports, nothing is listed.
 	e.mounter.SetTable(tableWithTransports())
 	if got := listIDs(t, e); len(got) != 0 {
@@ -69,8 +76,8 @@ func TestListVolumes(t *testing.T) {
 	e.mounter.SetTable(tableWithTransports(mp, mp, other, filepath.Join(mp, nameA, "nested-mount")))
 	got := listIDs(t, e)
 	want := []string{
-		"directory:" + nameA, "directory:" + nameB,
-		"directory:" + nameC,
+		"volume:" + nameA, "volume:" + nameB,
+		"volume:" + nameC,
 	}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
